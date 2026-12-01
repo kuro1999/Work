@@ -2,13 +2,16 @@
 /CVE2Patch/data/
 /data/
 
-# Output: conserva soltanto il pool iniziale e il riepilogo della run
+# Output: conserva il pool iniziale, il riepilogo e la matrice Falco
 /CVE2Patch/output/*
 !/CVE2Patch/output/initial_pool.csv
 !/CVE2Patch/output/run_summary.json
+!/CVE2Patch/output/sensor_matrix.csv
+
 /output/*
 !/output/initial_pool.csv
 !/output/run_summary.json
+!/output/sensor_matrix.csv
 
 # Jupyter / Python / ambiente locale
 .ipynb_checkpoints/

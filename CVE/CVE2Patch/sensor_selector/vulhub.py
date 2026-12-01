@@ -4,26 +4,9 @@ Distingue la sezione di exploit dalle istruzioni di preparazione. Un semplice
 percorso sensibile non prova una syscall filesystem sul server.
 """
 from __future__ import annotations
-import json
 import re
 
-from .utils import csv_items, safe_vulhub_readme_url, is_explicit_multi_cve_chain
-
-
-VULHUB_OBSERVABLE_CATALOG = {
-    "process_execution": {
-        "events": ["execve", "execveat"],
-        "sensors": ["falco_modern_ebpf", "elastic_defend"],
-        "fields": ["process.name", "process.parent", "process.command_line"],
-        "caveat": "L'evento riguarda il PoC documentato; non tutti gli exploit RCE creano nuovi processi.",
-    },
-    "file_access": {
-        "events": ["open", "openat", "openat2"],
-        "sensors": ["falco_modern_ebpf"],
-        "fields": ["file.path", "process.name"],
-        "caveat": "README: path nel PoC, da verificare se letto dal processo bersaglio. Il solo path non prova la syscall né l’intento.",
-    },
-}
+from .utils import safe_vulhub_readme_url, is_explicit_multi_cve_chain
 
 
 EXPLOIT_PROCESS_PATTERNS = [
@@ -172,27 +155,19 @@ def parse_vulhub_readme(cve_id, path, text):
 
 
 def inspect_vulhub(cve_id, path, cache):
-    url = safe_vulhub_readme_url(path) if path and re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", path) else ""
-    base = {"cve_id": cve_id, "vulhub_path": path, "readme_url": url,
-            "extraction_status": "", "observable_families": "",
-            "event_types": "", "sensor_candidates": "", "required_fields": "",
-            "evidence": "[]", "limitations": "", "readme_sha256": "", "review_required": "no"}
-    content, err, digest = cache.get(path)
-    base["readme_sha256"] = digest
+    """Restituisce evidenze documentali, senza decidere capacita' o eventi."""
+    try:
+        url = safe_vulhub_readme_url(path)
+    except ValueError as exc:
+        return {"source": "Vulhub", "url": "", "status": "unavailable",
+                "behaviors": [], "evidence": [], "note": str(exc)}
+    content, err, _ = cache.get(path)
+    result = {"source": "Vulhub", "url": url, "status": "",
+              "behaviors": [], "evidence": [], "note": ""}
     if err:
-        base["extraction_status"] = "unavailable"
-        base["limitations"] = err
-        return base
-    state, families, evidences, _ = parse_vulhub_readme(cve_id, path, content)
-    base["extraction_status"] = state
-    base["observable_families"] = ";".join(families)
-    base["event_types"] = ";".join(sorted(set(e for f in families for e in VULHUB_OBSERVABLE_CATALOG[f]["events"])))
-    base["sensor_candidates"] = ";".join(sorted(set(s for f in families for s in VULHUB_OBSERVABLE_CATALOG[f]["sensors"])))
-    base["required_fields"] = ";".join(sorted(set(fld for f in families for fld in VULHUB_OBSERVABLE_CATALOG[f]["fields"])))
-    base["evidence"] = json.dumps(evidences, ensure_ascii=False)
-    base["limitations"] = " | ".join(VULHUB_OBSERVABLE_CATALOG[f]["caveat"] for f in families)
-    # Explicitly mark path-based inferences for source-level checking.
-    if any(e.get("behavior") == "file_access" for e in evidences):
-        base["review_required"] = "yes"
-        base["limitations"] += " | Verificare che il file sia letto dal processo vulnerabile, non dall'attaccante."
-    return base
+        result.update(status="unavailable", note=err)
+        return result
+
+    status, behaviors, evidence, _ = parse_vulhub_readme(cve_id, path, content)
+    result.update(status=status, behaviors=behaviors, evidence=evidence)
+    return result

@@ -1,1 +1,1 @@
-"""Moduli per la selezione documentale dei sensori CVE2Patch."""
+"""CVE2Patch: associazione documentale fra CVE e capacita' di Falco."""
