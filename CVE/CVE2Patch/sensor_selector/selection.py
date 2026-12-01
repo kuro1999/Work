@@ -8,10 +8,10 @@ from __future__ import annotations
 import re
 
 from .falco_capabilities import (
-    BEHAVIOR_LABELS, CATALOG_EVENTS, capability_label, document_mapping,
-    rule_capabilities,
+    BEHAVIOR_LABELS, EVENTS, METADATA, SYSTEM_EVENTS, capability_label,
+    document_mapping, event_default, event_families, field_documented,
 )
-from .presentation import matrix_row
+from .presentation import Observation, matrix_row
 
 BEHAVIOR_PATTERNS = {
     "command_execution": [
@@ -56,11 +56,11 @@ def evidence_from_description(description):
 def select_cve(row, rules, readmes, pocs=()):
     """Combina proposte documentali senza confonderle con eventi osservati.
 
-    candidato: almeno una proposta motivata e nessuna proposta dubbia.
+    candidato: proposta documentale motivata, non conferma sperimentale.
     da_verificare: associazione debole, parziale o solo descrizione.
     evidenza_insufficiente: nessuna associazione documentale utilizzabile.
     """
-    behaviors, capabilities, events, fields, sources, notes = [], [], [], [], [], []
+    behaviors, observations, sources, notes = [], [], [], []
     has_candidate = False
     needs_review = False
 
@@ -68,14 +68,35 @@ def select_cve(row, rules, readmes, pocs=()):
         if label and url:
             sources.append((label, url))
 
-    def add_mapping(behavior):
-        keys, suggested_events, suggested_fields = document_mapping(behavior)
-        if not keys:
+    def event_notes(events):
+        generic = [event for event in events if EVENTS[event]["generic"]]
+        nondefault = [event for event in events if not event_default(event)]
+        traces = [event for event in events if EVENTS[event]["kind"] == "tracepoint"]
+        if generic:
+            notes.append("Eventi generici (soli identificativi syscall): " + ", ".join(generic))
+        if nondefault:
+            notes.append("Raccolta non predefinita per almeno una variante: " + ", ".join(nondefault))
+        if traces:
+            notes.append("Tracepoint: " + ", ".join(traces) + "; verificare disponibilita' effettiva.")
+
+    def add_mapping(behavior, source):
+        mapping = document_mapping(behavior)
+        if mapping is None:
             return False
+        key, suggested_events, suggested_fields = mapping
+        known = tuple(event for event in suggested_events if event in SYSTEM_EVENTS)
+        if not known:
+            return False
+        label = capability_label(key)
         behaviors.append(BEHAVIOR_LABELS.get(behavior, behavior))
-        capabilities.extend(capability_label(key) for key in keys)
-        events.extend(suggested_events)
-        fields.extend(suggested_fields)
+        observations.append(Observation(
+            source=source,
+            event_capabilities={event: (label,) for event in known},
+            fields=tuple(field for field in suggested_fields
+                         if field_documented(field, known)),
+            basis="hypothesis",
+        ))
+        event_notes(known)
         return True
 
     # 1. Regole gia' associate alla CVE nel dataset.
@@ -90,20 +111,65 @@ def select_cve(row, rules, readmes, pocs=()):
         remember_source(rule["source"], rule["url"])
         rule_events = rule["events"]
         rule_fields = rule["fields"]
-        known = [event for event in rule_events if event in CATALOG_EVENTS]
-        unknown = [event for event in rule_events if event not in CATALOG_EVENTS]
-        keys = rule_capabilities(known, rule_fields)
-        if keys:
-            labels = [capability_label(key) for key in keys]
-            behaviors.extend(BEHAVIOR_LABELS.get(key, capability_label(key)) for key in keys)
-            capabilities.extend(labels)
-            events.extend(known)
-            fields.extend(rule_fields)
-        # I nomi non classificati possono essere eventi reali o liste esterne.
-        # Non li promuoviamo nel catalogo senza revisione.
-        if unknown:
-            notes.append("Tipi evento/liste non classificati: " + ", ".join(unknown))
-        if keys and rule_fields and status == "parsed" and not unknown:
+        references = rule.get("references") or [("evt", event) for event in rule_events]
+        # Tracepoint ammessi da evt.type, non da syscall.type.
+        recognized = {
+            event for selector, event in references
+            if event in SYSTEM_EVENTS
+            and not (selector == "syscall" and EVENTS[event]["kind"] != "syscall")
+        }
+        known = tuple(sorted(recognized))
+        unresolved = sorted(set(rule_events) - recognized)
+        invalid_refs = sorted({selector + ".type:" + event for selector, event in references
+                               if event not in SYSTEM_EVENTS
+                               or (selector == "syscall" and EVENTS[event]["kind"] != "syscall")})
+        if invalid_refs:
+            notes.append("Riferimenti evento non risolti o fuori sorgente: " + ", ".join(invalid_refs))
+            needs_review = True
+
+        documented_fields = tuple(field for field in rule_fields if field_documented(field, known))
+        unresolved_fields = sorted(set(rule_fields) - set(documented_fields))
+        if unresolved_fields:
+            notes.append("Campi/argomenti non risolti o fuori inventario attivo: " + ", ".join(unresolved_fields))
+            needs_review = True
+
+        event_capabilities = {}
+        for event in known:
+            # La regola puo' contenere rami diversi. Non associare i suoi
+            # campi a tutte le famiglie e non interpretare flag o negazioni.
+            scoped_fields = ()
+            if len(known) == 1 and not invalid_refs:
+                # Gli indizi di apertura sono ammessi solo se il confronto
+                # e' esplicitamente positivo. I buffer richiedono un
+                # argomento dati documentato nell'evento.
+                scoped_fields = tuple(rule.get("positive_open_flags", ())) + tuple(
+                    field for field in documented_fields if field in {"evt.buffer", "evt.buflen"})
+            keys = event_families(event, scoped_fields)
+            labels = tuple(capability_label(key) for key in keys)
+            event_capabilities[event] = labels
+            for key, label in zip(keys, labels):
+                if key != "unclassified":
+                    behaviors.append(BEHAVIOR_LABELS.get(key, label))
+            if keys == ("unclassified",):
+                notes.append(event + ": presente nell'inventario, tassonomia non assegnata.")
+        if known or documented_fields:
+            observations.append(Observation(
+                source=rule["source"],
+                event_capabilities=event_capabilities,
+                fields=documented_fields,
+                basis="rule",
+                single_event=(len(known) == 1 and not invalid_refs
+                              and status == "parsed"),
+            ))
+        if len(known) > 1 and documented_fields:
+            notes.append("Campi della regola con piu' eventi: ambito per ramo non risolto.")
+        if known:
+            event_notes(known)
+        only_generic = bool(known) and all(EVENTS[event]["generic"] for event in known)
+        if only_generic:
+            notes.append("Solo syscall generiche: associazione da verificare per telemetria limitata.")
+        if (known and documented_fields and status == "parsed" and not unresolved
+                and not invalid_refs and not unresolved_fields and not only_generic):
             has_candidate = True
         else:
             needs_review = True
@@ -132,7 +198,7 @@ def select_cve(row, rules, readmes, pocs=()):
         if headings:
             notes.append("Vulhub, sezione: " + ", ".join(headings))
         for behavior in readme["behaviors"]:
-            if not add_mapping(behavior):
+            if not add_mapping(behavior, readme["source"]):
                 continue
             if behavior == "file_access":
                 needs_review = True
@@ -148,7 +214,7 @@ def select_cve(row, rules, readmes, pocs=()):
     for poc in pocs:
         label = "PoC " + poc.get("fonte_poc", "")
         state = poc.get("stato_estrazione")
-        if state == "evidenza_payload" and add_mapping(poc.get("comportamento", "")):
+        if state == "evidenza_payload" and add_mapping(poc.get("comportamento", ""), label):
             remember_source(label, poc.get("url", ""))
             needs_review = True
             notes.append("PoC: verificare che il payload raggiunga il servizio vulnerabile.")
@@ -165,7 +231,8 @@ def select_cve(row, rules, readmes, pocs=()):
         if description_behaviors:
             remember_source("NVD", "https://nvd.nist.gov/vuln/detail/" + row["cve_id"])
             behaviors.extend(BEHAVIOR_LABELS.get(key, key) for key in description_behaviors)
-            needs_review = True
+            if not has_candidate:
+                needs_review = True
             notes.append("Descrizione NVD: non sufficiente per associare una syscall.")
     if not sources:
         remember_source("NVD", "https://nvd.nist.gov/vuln/detail/" + row["cve_id"])
@@ -177,11 +244,12 @@ def select_cve(row, rules, readmes, pocs=()):
     else:
         status = "evidenza_insufficiente"
         notes.append("Nessuna associazione documentale motivata alle capacita' Falco.")
-    if events:
-        notes.append("Eventi e campi candidati, non osservati; verificare versione e configurazione Falco.")
+    if any(observation.event_capabilities for observation in observations):
+        notes.append("Candidati documentali, non osservati; inventario Falco "
+                     + METADATA["falco_docs_version"] + ", schema "
+                     + METADATA["event_schema_version"] + ". Verificare driver e configurazione.")
 
     return matrix_row(
-        row["cve_id"], behaviors=behaviors, capabilities=capabilities,
-        events=events, fields=fields, sources=sources,
-        status=status, notes=notes,
+        row["cve_id"], behaviors=behaviors, observations=observations,
+        sources=sources, status=status, notes=notes,
     )
