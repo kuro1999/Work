@@ -1,17 +1,13 @@
-# Dataset originali e intermedi (rigenerabili)
-/CVE2Patch/data/
-/data/
+# Dataset originali e intermedi
+**/data/
 
-# Output: conserva il pool iniziale, il riepilogo e la matrice Falco
+# Output: conserva soltanto il pool iniziale e il riepilogo della run
 /CVE2Patch/output/*
 !/CVE2Patch/output/initial_pool.csv
 !/CVE2Patch/output/run_summary.json
-!/CVE2Patch/output/sensor_matrix.csv
-
 /output/*
 !/output/initial_pool.csv
 !/output/run_summary.json
-!/output/sensor_matrix.csv
 
 # Jupyter / Python / ambiente locale
 .ipynb_checkpoints/
@@ -24,3 +20,8 @@ venv/
 *.part
 .DS_Store
 Thumbs.db
+
+
+# Output intermedi della selezione
+**/output/**/kernel_cves.csv
+**/output/**/selection_audit.csv
