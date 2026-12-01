@@ -1,14 +1,18 @@
-# Dataset originali e intermedi (rigenerabili)
-/CVE2Patch/data/
-/data/
+# Dataset originali e intermedi
+**/data/
 
-# Output: conserva soltanto il pool iniziale e il riepilogo della run
-/CVE2Patch/output/*
-!/CVE2Patch/output/initial_pool.csv
-!/CVE2Patch/output/run_summary.json
-/output/*
-!/output/initial_pool.csv
-!/output/run_summary.json
+# Output: ignora tutti i file generati
+**/output/*
+
+# Conserva gli output essenziali precedenti
+!**/output/initial_pool.csv
+!**/output/run_summary.json
+
+# Output versione 5.0
+!**/output/v5.0/
+**/output/v5.0/*
+!**/output/v5.0/initial_pool.csv
+!**/output/v5.0/run_summary.json
 
 # Jupyter / Python / ambiente locale
 .ipynb_checkpoints/
