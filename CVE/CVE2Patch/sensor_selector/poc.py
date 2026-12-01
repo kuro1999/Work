@@ -180,7 +180,7 @@ def analyze_poc_file(cve_id, source_name, file_name, raw_url, cache):
 def gather_pocs(cve_id, row, cache):
     """Per CVE: massimo 1 cartella Vulhub e 1 repository GitHub, max 2 file ciascuno."""
     findings = []
-    paths = csv_items(row.get('vulhub_paths', ''))
+    paths = [x for x in csv_items(row.get('vulhub_paths', '')) if x]
     if paths:
         path = paths[0]
         try:
@@ -226,28 +226,3 @@ def gather_pocs(cve_id, row, cache):
                                  'estratto': '', 'nota': err, 'sha256': ''})
         break
     return findings
-
-
-def apply_poc_to_minimal(minimal, pocs):
-    """Non cambiare le 9 colonne, ne' cancellare candidati documentati."""
-    if minimal['stato'] in ('candidato', 'fuori_perimetro'):
-        return minimal
-    confirmed = next((p for p in pocs if p['stato_estrazione'] == 'evidenza_payload'
-                      and p['comportamento'] == 'process_execution'), None)
-    if not confirmed:
-        if (minimal['stato'] in ('evidenza_insufficiente', 'solo_ipotesi')
-                and any(p['stato_estrazione'] == 'escluso_catena_multi_cve' for p in pocs)):
-            return {**minimal, 'nota': 'PoC multi-CVE escluso: nessun sensore derivato dalla catena.'}
-        return minimal
-    r = dict(minimal)
-    r.update(comportamento='esecuzione di comando nel payload PoC',
-             osservabile_evento='esecuzione processo [execve; execveat]',
-             campi_necessari='nome processo; nome processo padre; riga di comando',
-             sensore_candidato='Falco (Modern eBPF); Elastic Defend',
-             fonte='PoC ' + confirmed['fonte_poc'],
-             link_fonte=confirmed['url'],
-             stato='da_verificare',
-             nota='Il PoC contiene un payload di esecuzione; verificare che raggiunga il bersaglio.')
-    # Non promuoviamo automaticamente a candidato: il codice statico puo'
-    # contenere un payload non utilizzato o un falso positivo.
-    return r

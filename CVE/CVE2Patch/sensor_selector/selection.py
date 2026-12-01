@@ -1,15 +1,17 @@
-"""Associazione conservativa: comportamenti -> eventi -> sensori host.
+"""Associazione conservativa delle evidenze CVE alle capacita' di Falco.
 
-Questo modulo produce anche i dettagli interni usati per ricostruire le
-motivazioni. La vista a nove colonne viene creata in presentation.py.
+Il dataset e' gia' selezionato a monte: ogni CVE ricevuta produce una riga.
+La descrizione NVD e' contesto; non determina autonomamente una syscall.
 """
 from __future__ import annotations
-import json
+
 import re
 
-from .utils import csv_items, uniq
-from .rules import HOST_SCOPES, NON_HOST_SCOPES, CONCRETE_HOST_SENSOR_CANDIDATES
-
+from .falco_capabilities import (
+    BEHAVIOR_LABELS, CATALOG_EVENTS, capability_label, document_mapping,
+    rule_capabilities,
+)
+from .presentation import matrix_row
 
 BEHAVIOR_PATTERNS = {
     "command_execution": [
@@ -46,191 +48,140 @@ BEHAVIOR_PATTERNS = {
 
 COMPILED = {k: [re.compile(p, re.I) for p in values] for k, values in BEHAVIOR_PATTERNS.items()}
 
-
-DESC_MAP = {"command_execution": "process_execution_hypothesis",
-            "file_write": "file_write_hypothesis", "file_access": "file_access_hypothesis"}
-
-
 def evidence_from_description(description):
-    matched = {}
-    for label, patterns in COMPILED.items():
-        found = sorted(set(m.group(0) for p in patterns for m in p.finditer(description)), key=str.casefold)
-        if found:
-            matched[label] = found
-    return matched
+    return [label for label, patterns in COMPILED.items()
+            if any(pattern.search(description or "") for pattern in patterns)]
 
 
-def aggregate_cve(row, rule_rows):
-    matches = evidence_from_description(row.get("description", ""))
-    desc = sorted(set(DESC_MAP[k] for k in matches if k in DESC_MAP))
-    good = [r for r in rule_rows if r["extraction_status"] in ("parsed", "partial")]
-    host_rules = [r for r in good if r["telemetry_scope"] in HOST_SCOPES]
-    nonhost_rules = [r for r in good if r["telemetry_scope"] in NON_HOST_SCOPES]
-    fam = sorted(set(x for r in good for x in r["event_families"].split(";") if x))
-    evts = sorted(set(x for r in good for x in r["event_types"].split(";") if x))
-    fields = sorted(set(x for r in good for x in r["required_fields"].split(";") if x))
-    sensors = sorted(set(x for r in good for x in r["sensor_candidates"].split(";") if x))
-    host_sensors = sorted(set(x for r in host_rules for x in r["sensor_candidates"].split(";") if x))
-    concrete_sensors = sorted(set(host_sensors) & CONCRETE_HOST_SENSOR_CANDIDATES)
-    scopes = sorted(set(r["telemetry_scope"] for r in good))
-    rule_formats = sorted(set(r["repository"] for r in good))
-    engines = sorted(set({"falco": "falco", "elastic": "elastic_security"}[r["repository"]]
-                         for r in good if r["repository"] in ("falco", "elastic")))
+def select_cve(row, rules, readmes, pocs=()):
+    """Combina proposte documentali senza confonderle con eventi osservati.
 
-    # Priorita' alla presenza documentata di telemetria host, NON alla marca del motore.
-    if host_rules and concrete_sensors:
-        status = "host_sensor_candidate"
-        explanation = "Regola host: sorgente e sensore candidato identificati; raccolta non verificata."
-    elif host_rules:
-        status = "host_telemetry_source_only"
-        explanation = "Regola host: sorgente/logsource identificato, sensore concreto da definire."
-    elif nonhost_rules:
-        status = "non_host_rule_only"
-        explanation = "Regole disponibili solo per log applicativi/proxy: nessuna selezione host giustificata."
-    elif desc:
-        status = "description_hypothesis_only"
-        explanation = "Descrizione indica un possibile comportamento; nessuna telemetria host confermata."
-    else:
-        status = "insufficient_evidence"
-        explanation = "Nessun osservabile host identificabile dalle fonti analizzate."
-    if str(row.get("kernel", "")).lower() == "true":
-        status = "out_of_initial_scope"
-        explanation = "CVE kernel esclusa dal perimetro userland iniziale."
+    candidato: almeno una proposta motivata e nessuna proposta dubbia.
+    da_verificare: associazione debole, parziale o solo descrizione.
+    evidenza_insufficiente: nessuna associazione documentale utilizzabile.
+    """
+    behaviors, capabilities, events, fields, sources, notes = [], [], [], [], [], []
+    has_candidate = False
+    needs_review = False
 
-    if host_rules:
-        next_action = "Verificare campi/eventi e disponibilita' del sensore nell'ambiente Linux."
-    elif nonhost_rules:
-        next_action = "Valutare separatamente se advisory/PoC mostrano effetti host; non convertire log HTTP in syscall."
-    elif desc:
-        next_action = "Consultare PoC o advisory: la descrizione non determina una syscall."
-    else:
-        next_action = "Evidenze insufficienti: revisione mirata di advisory/PoC, senza selezione forzata."
+    def remember_source(label, url):
+        if label and url:
+            sources.append((label, url))
 
-    return {
-        "cve_id": row["cve_id"], "attack_vector": row.get("attack_vector", ""),
-        "platform_basis": row.get("platform_basis", ""),
-        "description_behaviors": ";".join(sorted(matches)),
-        "description_evidence": json.dumps(matches, ensure_ascii=False, sort_keys=True),
-        "description_observable_hypotheses": ";".join(desc),
-        "rule_count_referenced": len(rule_rows),
-        "rule_count_parsed": sum(r["extraction_status"] == "parsed" for r in rule_rows),
-        "rule_count_partial": sum(r["extraction_status"] == "partial" for r in rule_rows),
-        "rule_count_unavailable": sum(r["extraction_status"] in ("unavailable", "parse_error", "identity_mismatch") for r in rule_rows),
-        "rule_event_families": ";".join(fam),
-        "rule_event_types": ";".join(evts),
-        "rule_required_fields": ";".join(fields),
-        "rule_sensor_candidates": ";".join(sensors),
-        "rule_formats": ";".join(rule_formats),
-        "rule_detection_engines": ";".join(engines),
-        "evidence_rule_urls": json.dumps(uniq(r["rule_url"] for r in good), ensure_ascii=False),
-        "telemetry_scopes": ";".join(scopes),
-        "host_event_families": ";".join(sorted(set(x for r in host_rules for x in r["event_families"].split(";") if x))),
-        "host_required_fields": ";".join(sorted(set(x for r in host_rules for x in r["required_fields"].split(";") if x))),
-        "host_sensor_candidates": ";".join(host_sensors),
-        "concrete_host_sensor_candidates": ";".join(concrete_sensors),
-        "non_host_telemetry": ";".join(sorted(set(r["telemetry_scope"] for r in nonhost_rules))),
-        "selection_status": status, "selection_reason": explanation,
-        "next_action": next_action,
-        "verification_status": "not_tested",
-    }
+    def add_mapping(behavior):
+        keys, suggested_events, suggested_fields = document_mapping(behavior)
+        if not keys:
+            return False
+        behaviors.append(BEHAVIOR_LABELS.get(behavior, behavior))
+        capabilities.extend(capability_label(key) for key in keys)
+        events.extend(suggested_events)
+        fields.extend(suggested_fields)
+        return True
 
+    # 1. Regole gia' associate alla CVE nel dataset.
+    for rule in rules:
+        status = rule["status"]
+        if status not in ("parsed", "partial"):
+            if rule.get("note"):
+                remember_source(rule["source"], rule["url"])
+                notes.append(rule["source"] + ": " + rule["note"])
+            continue
 
-def nvd_snapshot_context(row):
-    """NVD e' gia' nella selezione CVE: non lo riscarichiamo, non inferiamo syscall da CWE/CVSS."""
-    try:
-        raw_details = json.loads(row.get("reference_details") or "[]")
-        details = raw_details if isinstance(raw_details, list) else []
-    except (TypeError, ValueError):
-        details = []
-    tagged_exploits = [str(x.get("url")) for x in details
-                       if isinstance(x, dict) and "Exploit" in (x.get("tags") or []) and x.get("url")]
-    return {"nvd_description": row.get("description", ""),
-            "nvd_cwe": row.get("cwe", "[]"),
-            "nvd_reference_count": len(csv_items(row.get("references", ""))),
-            "nvd_exploit_reference_count": len(tagged_exploits),
-            "nvd_tagged_exploit_urls": json.dumps(tagged_exploits[:4], ensure_ascii=False)}
-
-
-def integrate_vulhub(row, rule_rows, vulhub_rows):
-    """Seleziona il sensore in base all'evento documentato, NON al repository della regola."""
-    baseline = aggregate_cve(row, rule_rows)
-    parsed = [r for r in vulhub_rows if r["extraction_status"] == "observable_documented"]
-    doc_families = sorted(set(x for r in parsed for x in r["observable_families"].split(";") if x))
-    doc_events = sorted(set(x for r in parsed for x in r["event_types"].split(";") if x))
-    doc_sensors = sorted(set(x for r in parsed for x in r["sensor_candidates"].split(";") if x))
-    doc_fields = sorted(set(x for r in parsed for x in r["required_fields"].split(";") if x))
-    rule_candidates = [x for x in baseline["concrete_host_sensor_candidates"].split(";") if x]
-    total_sensors = sorted(set(doc_sensors + rule_candidates))
-    had_concrete_before = bool(rule_candidates)
-    if total_sensors and doc_sensors and had_concrete_before:
-        current_status = "host_sensor_candidate_rules_and_vulhub"
-    elif doc_sensors and not had_concrete_before:
-        current_status = "host_sensor_candidate_from_vulhub"
-    else:
-        current_status = baseline["selection_status"]
-    # Un percorso sensibile nel payload HTTP non prova che il processo server
-    # abbia eseguito open/openat. Se questa e' l'unica evidenza host, la
-    # selezione resta DA VERIFICARE, non un candidato documentato.
-    file_only_needs_review = (
-        any(r.get("review_required") == "yes" for r in parsed)
-        and "process_execution" not in doc_families
-        and not had_concrete_before
-    )
-    if file_only_needs_review and current_status == "host_sensor_candidate_from_vulhub":
-        current_status = "file_access_review_required"
-    if str(row.get("kernel", "")).lower() == "true":
-        current_status = "out_of_initial_scope"
-        total_sensors = []
-    changed = (bool(doc_sensors) and not had_concrete_before
-               and current_status not in ("out_of_initial_scope", "file_access_review_required"))
-    base = dict(baseline)
-    nvd_context = nvd_snapshot_context(row)
-    base.update({
-        "nvd_cwe": row.get("cwe", "[]"),
-        "nvd_reference_count": nvd_context["nvd_reference_count"],
-        "nvd_exploit_reference_count": nvd_context["nvd_exploit_reference_count"],
-        "vulhub_reference_count": len(vulhub_rows),
-        "vulhub_readme_observed_count": len(parsed),
-        "vulhub_readme_statuses": ";".join(sorted(set(r["extraction_status"] for r in vulhub_rows))),
-        "vulhub_observable_families": ";".join(doc_families),
-        "vulhub_event_hypotheses": ";".join(doc_events),
-        "vulhub_required_fields_examples": ";".join(doc_fields),
-        "vulhub_sensor_candidates": ";".join(doc_sensors),
-        "vulhub_evidence": json.dumps([{"url": r["readme_url"], "evidence": json.loads(r["evidence"])} for r in parsed], ensure_ascii=False),
-        "vulhub_review_required": "yes" if any(r["review_required"] == "yes" for r in parsed) else "no",
-        "sensor_candidates_active": ";".join(total_sensors),
-        "selection_status_before_vulhub": baseline["selection_status"],
-        "selection_status": current_status,
-        "new_host_candidate_from_vulhub": "yes" if changed else "no",
-        "verification_status": "not_tested",
-    })
-    if doc_sensors:
-        base["selection_reason"] = ("README Vulhub: pattern concreto nella sezione di exploit; "
-                                    "sensori candidati per capacita' dell'evento, senza verifica sperimentale.")
-        base["next_action"] = "Controllare estratto, contesto e processo bersaglio, senza eseguire il PoC."
-    # A non-match is not a claim that the CVE is undetectable. Explain exactly
-    # which input was missing or was too generic for this conservative parser.
-    if base["selection_status"] in ("insufficient_evidence", "description_hypothesis_only"):
-        if not vulhub_rows:
-            missing_reason = "no_vulhub_reference"
-            source_next = "advisory_from_nvd_references"
-        elif any(r["extraction_status"] == "no_attack_section" for r in vulhub_rows):
-            missing_reason = "vulhub_attack_section_unrecognized"
-            source_next = "readme_manual_review"
-        elif any(r["extraction_status"] == "excluded_multi_cve_chain" for r in vulhub_rows):
-            missing_reason = "poc_multi_cve_excluded"
-            source_next = "single_cve_poc_only"
-        elif any(r["extraction_status"] in ("unavailable", "identity_mismatch", "identity_unverified") for r in vulhub_rows):
-            missing_reason = "vulhub_unavailable_or_identity_unverified"
-            source_next = "vulhub_source_or_advisory"
+        remember_source(rule["source"], rule["url"])
+        rule_events = rule["events"]
+        rule_fields = rule["fields"]
+        known = [event for event in rule_events if event in CATALOG_EVENTS]
+        unknown = [event for event in rule_events if event not in CATALOG_EVENTS]
+        keys = rule_capabilities(known, rule_fields)
+        if keys:
+            labels = [capability_label(key) for key in keys]
+            behaviors.extend(BEHAVIOR_LABELS.get(key, capability_label(key)) for key in keys)
+            capabilities.extend(labels)
+            events.extend(known)
+            fields.extend(rule_fields)
+        # I nomi non classificati possono essere eventi reali o liste esterne.
+        # Non li promuoviamo nel catalogo senza revisione.
+        if unknown:
+            notes.append("Tipi evento/liste non classificati: " + ", ".join(unknown))
+        if keys and rule_fields and status == "parsed" and not unknown:
+            has_candidate = True
         else:
-            missing_reason = "no_explicit_host_pattern_recognized"
-            source_next = "review_vulhub_poc_then_advisory"
-        if base["selection_status"] == "description_hypothesis_only":
-            missing_reason += ";description_only_generic"
+            needs_review = True
+        if rule.get("note"):
+            notes.append(rule["note"])
+
+    # 2. README gia' referenziati, usati solo come fonte di comportamento.
+    # Il parser non effettua alcuna selezione delle CVE in base ai README.
+    readme_notes = {
+        "no_attack_section": "Sezione di riproduzione non riconosciuta.",
+        "identity_mismatch": "Documento riferito a un'altra CVE.",
+        "identity_unverified": "Identita' della CVE non verificata nel documento.",
+        "excluded_multi_cve_chain": "Evidenza da catena multi-CVE non utilizzata.",
+        "no_concrete_host_observable": "Nessun pattern host esplicito riconosciuto nel README.",
+    }
+    for readme in readmes:
+        status = readme["status"]
+        if status != "observable_documented":
+            remember_source(readme["source"], readme["url"])
+            detail = readme.get("note") or readme_notes.get(status, status)
+            notes.append("Vulhub: " + detail)
+            continue
+        remember_source(readme["source"], readme["url"])
+        headings = list(dict.fromkeys(item.get("heading", "") for item in readme["evidence"]
+                                      if item.get("heading")))
+        if headings:
+            notes.append("Vulhub, sezione: " + ", ".join(headings))
+        for behavior in readme["behaviors"]:
+            if not add_mapping(behavior):
+                continue
+            if behavior == "file_access":
+                needs_review = True
+                paths = list(dict.fromkeys(item.get("matched_path", "") for item in readme["evidence"]
+                                           if item.get("matched_path")))
+                suffix = " (" + ", ".join(paths) + ")" if paths else ""
+                notes.append("Percorso nel documento" + suffix + ": verificare apertura dal bersaglio.")
+            elif behavior == "process_execution":
+                has_candidate = True
+                notes.append("API di esecuzione nel README: verificare il processo bersaglio e la syscall.")
+
+    # 3. Analisi statica facoltativa dei PoC: indizi, mai prova runtime.
+    for poc in pocs:
+        label = "PoC " + poc.get("fonte_poc", "")
+        state = poc.get("stato_estrazione")
+        if state == "evidenza_payload" and add_mapping(poc.get("comportamento", "")):
+            remember_source(label, poc.get("url", ""))
+            needs_review = True
+            notes.append("PoC: verificare che il payload raggiunga il servizio vulnerabile.")
+        elif state in ("indizio_non_sufficiente", "escluso_catena_multi_cve", "non_disponibile"):
+            remember_source(label, poc.get("url", ""))
+            if poc.get("nota"):
+                notes.append(label + ": " + poc["nota"])
+            if state == "indizio_non_sufficiente":
+                needs_review = True
+
+    # 4. La sola descrizione consente di indicare un comportamento generico.
+    if not behaviors:
+        description_behaviors = evidence_from_description(row.get("description", ""))
+        if description_behaviors:
+            remember_source("NVD", "https://nvd.nist.gov/vuln/detail/" + row["cve_id"])
+            behaviors.extend(BEHAVIOR_LABELS.get(key, key) for key in description_behaviors)
+            needs_review = True
+            notes.append("Descrizione NVD: non sufficiente per associare una syscall.")
+    if not sources:
+        remember_source("NVD", "https://nvd.nist.gov/vuln/detail/" + row["cve_id"])
+
+    if needs_review:
+        status = "da_verificare"
+    elif has_candidate:
+        status = "candidato"
     else:
-        missing_reason = ""
-        source_next = ""
-    base["missing_evidence_reason"] = missing_reason
-    base["suggested_next_source"] = source_next
-    return base
+        status = "evidenza_insufficiente"
+        notes.append("Nessuna associazione documentale motivata alle capacita' Falco.")
+    if events:
+        notes.append("Eventi e campi candidati, non osservati; verificare versione e configurazione Falco.")
+
+    return matrix_row(
+        row["cve_id"], behaviors=behaviors, capabilities=capabilities,
+        events=events, fields=fields, sources=sources,
+        status=status, notes=notes,
+    )

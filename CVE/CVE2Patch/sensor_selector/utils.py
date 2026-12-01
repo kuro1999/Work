@@ -23,7 +23,7 @@ def uniq(xs):
 def csv_items(raw):
     try:
         parsed = json.loads(raw or "[]")
-        return [str(s) for s in parsed] if isinstance(parsed, list) else []
+        return [str(s).strip() if s is not None else "" for s in parsed] if isinstance(parsed, list) else []
     except (ValueError, TypeError):
         return []
 
@@ -52,22 +52,22 @@ def default_input():
     )
 
 
-def github_raw_url(public_url, repo_expected):
-    """Accetta SOLO riferimenti GitHub nei tre repository noti (no SSRF)."""
+def github_raw_url(public_url):
+    """Accetta solo link YAML al repository ufficiale delle regole Falco."""
     p = urlsplit(public_url)
     if p.scheme != "https" or p.netloc.lower() != "github.com":
         raise ValueError("Sorgente non autorizzata (richiesto github.com via HTTPS)")
     pieces = p.path.strip("/").split("/")
-    owner, repo = repo_expected.split("/")
+    owner, repo = "falcosecurity", "rules"
     if (len(pieces) < 5 or pieces[0].lower() != owner.lower()
             or pieces[1].lower() != repo.lower() or pieces[2] != "blob"):
         raise ValueError("URL non corrispondente al repository previsto")
     branch = pieces[3]
     tail = pieces[4:]
-    if branch not in ("main", "master") or not tail or any(x in (".", "..", "") for x in tail):
+    if not (branch in ("main", "master") or re.fullmatch(r"[a-fA-F0-9]{40}", branch)) or not tail or any(x in (".", "..", "") for x in tail):
         raise ValueError("Branch o percorso non supportato")
-    if not tail[-1].endswith((".yaml", ".yml", ".toml")):
-        raise ValueError("Il link non punta a una regola YAML/TOML")
+    if not tail[-1].endswith((".yaml", ".yml")):
+        raise ValueError("Il link non punta a una regola YAML")
     return f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/" + "/".join(tail)
 
 

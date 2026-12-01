@@ -1,4 +1,4 @@
-"""Download controllati e cache: regole, README Vulhub e PoC.
+"""Download controllati e cache: regole Falco, README Vulhub e PoC.
 
 Permette --offline e limita le sorgenti GitHub autorizzate. I download
 servono solo a leggere testo, mai ad eseguire exploit.
@@ -29,17 +29,16 @@ class RuleCache:
         self.stats = Counter()
         self.lock = threading.Lock()
 
-    def get(self, url, repo):
+    def get(self, url):
         try:
-            raw_url = github_raw_url(url, repo)
+            raw_url = github_raw_url(url)
         except ValueError as exc:
             return None, "invalid_url: " + str(exc), ""
         with self.lock:
             if raw_url in self.memo:
                 return self.memo[raw_url]
         key = hashlib.sha256(raw_url.encode("utf-8")).hexdigest()
-        suffix = ".toml" if raw_url.endswith(".toml") else ".yaml"
-        path = self.folder / (key + suffix)
+        path = self.folder / (key + ".yaml")
         if path.is_file() and not self.refresh:
             try:
                 content = path.read_bytes()
@@ -74,10 +73,10 @@ class RuleCache:
             self.memo[raw_url] = out
         return out
 
-    def prefetch(self, rule_sources):
+    def prefetch(self, urls):
         """Scarica una volta per URL e in parallelo (rapido anche se GitHub non risponde)."""
         with ThreadPoolExecutor(max_workers=8) as pool:
-            list(pool.map(lambda pair: self.get(*pair), rule_sources))
+            list(pool.map(self.get, urls))
 
 
 class VulhubCache:
