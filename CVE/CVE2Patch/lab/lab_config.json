@@ -1,0 +1,10 @@
+{
+  "vulhub_commit": "9b90d4276f84feed6333286afeb7e1250379a1da",
+  "docker_version": "29.10.1",
+  "compose_version": "5.8.1",
+  "falco_version": "0.45.2",
+  "reference_os": "Ubuntu 26.04.1 LTS",
+  "reference_kernel": "7.0.0-44-generic",
+  "reference_arch": "amd64",
+  "falco_service": "falco-modern-bpf.service"
+}
