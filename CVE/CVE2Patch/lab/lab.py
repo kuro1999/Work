@@ -7,19 +7,16 @@ import json
 import os
 import subprocess
 import sys
-import time
+import uuid
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.request import build_opener, ProxyHandler
+from launcher_support import LabError, ensure_image, reviewed_builds, build_image, check_health
 
 HERE = Path(__file__).resolve().parent
 CONFIG = json.loads((HERE / "lab_config.json").read_text())
 HOME = Path(os.environ.get("CVE2PATCH_LAB_HOME", str(Path.home() / "CVE2Patch-lab"))).expanduser().resolve()
 REPO = HOME / "vulhub"
-
-class LabError(Exception):
-    pass
-
 
 def run(*args, capture=False, check=True):
     try:
@@ -28,7 +25,7 @@ def run(*args, capture=False, check=True):
                            check=check)
         return p.stdout if capture else p.returncode
     except (OSError, subprocess.CalledProcessError) as e:
-        raise LabError(f"Command failed: {' '.join(map(str, args))}: {e}") from e
+        raise LabError(f"Command failed: {' '.join(map(str, args))}: {e}", "command_failed") from e
 
 
 def cases():
@@ -65,6 +62,8 @@ def source(row):
 
 
 def preflight():
+    if os.uname().machine != "x86_64":
+        raise LabError("Expected the reference x86_64 laboratory VM.", "blocked_architecture")
     head = run("git", "-C", REPO, "rev-parse", "HEAD", capture=True).strip()
     if head != CONFIG["vulhub_commit"]:
         raise LabError("Vulhub checkout does not match the pinned commit. Run setup check.")
@@ -89,7 +88,7 @@ def safe_config(config):
                 raise LabError(f"{name}: {key} requires manual isolation review.")
         if service.get("network_mode") not in (None, "", "bridge", "none"):
             raise LabError(f"{name}: network_mode requires manual review.")
-        # Start only prebuilt images here, no automatic Dockerfile execution.
+        # Reviewed builds are converted to images before this isolation check.
         if service.get("build") or not service.get("image"):
             raise LabError(f"{name}: local build or missing image requires manual review.")
         for volume in service.get("volumes", []):
@@ -121,80 +120,171 @@ def compose(row, file, *args, capture=False):
                "-f", file, *args, capture=capture)
 
 
-def check_health(row):
-    if not row["health_url"]:
-        return {"state": "not_configured"}
-    opener = build_opener(ProxyHandler({}))
-    for _ in range(20):
+def metadata():
+    data = {"kernel": os.uname().release}
+    for key, command in (("docker", ("docker", "--version")),
+                         ("compose", ("docker", "compose", "version")),
+                         ("falco", ("falco", "--version"))):
         try:
-            with opener.open(row["health_url"], timeout=3) as response:
-                body = json.load(response)
-            if body.get("version") == row["expected_version"] and body.get("database") == "ok":
-                return {"state": "ok", "response": body}
-        except (OSError, ValueError):
-            pass
-        time.sleep(2)
-    return {"state": "failed", "expected_version": row["expected_version"]}
-
-
-def record(row, config, health):
-    images = {}
-    for service in config["services"].values():
-        image = service["image"]
-        try:
-            images[image] = json.loads(run("sudo", "docker", "image", "inspect", image,
-                                           "--format", "{{json .RepoDigests}}", capture=True))
-        except (LabError, ValueError):
-            images[image] = None
+            data[key] = run(*command, capture=True).strip()
+        except LabError:
+            data[key] = None
     rules = {}
     for path in sorted(Path("/etc/falco").glob("*rules*.yaml")):
         try:
             rules[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
         except OSError:
             rules[str(path)] = None
+    data["falco_rules_sha256"] = rules
+    return data
+
+
+def record(row, data):
+    directory = results(row)
+    path = directory / "run.json"
+    previous = None
+    if path.exists():
+        previous = json.loads(path.read_text())
+    # Preserve the last record produced by the previous launcher version.
+    if previous and not previous.get("launcher_version"):
+        legacy = directory / "history" / "legacy-v1.json"
+        if not legacy.exists():
+            write_json(legacy, previous)
     data = {"cve_id": row["cve_id"], "checked_at_utc": datetime.now(timezone.utc).isoformat(),
-            "vulhub_commit": CONFIG["vulhub_commit"], "kernel": os.uname().release,
-            "docker": run("docker", "--version", capture=True).strip(),
-            "compose": run("docker", "compose", "version", capture=True).strip(),
-            "falco": run("falco", "--version", capture=True).strip(),
-            "falco_rules_sha256": rules, "images": images, "health": health,
-            "state": {"ok": "application_health_ok", "failed": "application_health_failed",
-                      "not_configured": "containers_started_application_check_pending"}[health["state"]]}
-    write_json(results(row) / "run.json", data)
-    return data["state"]
+            "launcher_version": CONFIG["launcher_version"],
+            "vulhub_commit": CONFIG["vulhub_commit"], **data}
+    event = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ") + "-" + uuid.uuid4().hex[:8]
+    write_json(directory / "history" / (event + ".json"), data)
+    write_json(path, data)
+
+
+def store_config(row, config, legacy):
+    path = results(row) / "compose.generated.json"
+    if path.exists():
+        old = json.loads(path.read_text())
+        if old != config:
+            if old != legacy:
+                raise LabError("Generated Compose differs from previous run; review results before continuing.")
+            # Upgrade only the known v1 normalized config; retain the old evidence.
+            backup = path.with_name("compose.v1.json")
+            if not backup.exists():
+                write_json(backup, old)
+    write_json(path, config)
+    return path
+
+
+def native_platform(config):
+    platform = "linux/" + CONFIG["reference_arch"]
+    for service in config["services"].values():
+        requested = service.get("platform")
+        if requested and requested != platform:
+            raise LabError(f"Compose requests {requested}, expected {platform}.", "blocked_architecture")
+        service["platform"] = platform
+        service["pull_policy"] = "never"
+    return platform
 
 
 def start(row):
-    src = source(row)
-    preflight()
-    active = run("sudo", "docker", "ps", "--filter", "label=com.docker.compose.project",
-                 "--format", '{{.Label "com.docker.compose.project"}}', capture=True).splitlines()
-    if any(p.startswith("cve2patch-") and p != project(row) for p in active):
-        raise LabError("Stop the other managed CVE before starting this one.")
-    config = json.loads(compose(row, src, "config", "--format", "json", capture=True))
-    if config.get("name") != project(row):
-        raise LabError("Unexpected Compose project name.")
-    config = safe_config(config)
-    path = results(row) / "compose.generated.json"
-    if path.exists() and json.loads(path.read_text()) != config:
-        raise LabError("Generated Compose differs from previous run; review results before continuing.")
-    write_json(path, config)
-    # No automatic build; no exploit or vulnerability check is performed.
-    compose(row, path, "up", "-d", "--no-build", "--wait", "--wait-timeout", "90")
-    compose(row, path, "ps", "-a")
-    health = check_health(row)
-    state = record(row, config, health)
-    print(f"Result: {state}\nEvidence: {results(row)}")
-    if health["state"] == "failed":
-        raise LabError("Application health check failed. Review logs/status and stop when done.")
+    stage, path = "preflight", None
+    identities = {}
+    attempted_up = False
+    was_running = False
+    data = {"health": {"state": "not_run"}, "image_identities": identities}
+    try:
+        src = source(row)
+        preflight()
+        data.update(metadata())
+        active = run("sudo", "docker", "ps", "--filter", "label=com.docker.compose.project",
+                     "--format", '{{.Label "com.docker.compose.project"}}', capture=True).splitlines()
+        was_running = project(row) in active
+        if any(p.startswith("cve2patch-") and p != project(row) for p in active):
+            raise LabError("Stop the other managed CVE before starting this one.")
+        stage = "compose_config"
+        config = json.loads(compose(row, src, "config", "--format", "json", capture=True))
+        if config.get("name") != project(row) or not config.get("services"):
+            raise LabError("Unexpected Compose project name or empty services.")
+        plans = reviewed_builds(row, config, src.parent, CONFIG.get("reviewed_builds", {}))
+        config = safe_config(config)
+        # Compare with v1 prior to adding the native-platform and no-pull settings.
+        legacy = json.loads(json.dumps(config)) if not plans else None
+        stage = "image_prepare"
+        platform = native_platform(config)
+        data["platform"] = platform
+        for plan in plans:
+            identities[plan["image"]] = build_image(plan, platform, run)
+        for service in config["services"].values():
+            image = service["image"]
+            if image not in identities:
+                identities[image] = ensure_image(image, platform)
+        data["images"] = {image: info["repo_digests"] for image, info in identities.items()}
+        stage = "compose_config"
+        path = store_config(row, config, legacy)
+        data["compose_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        stage = "container_start"
+        attempted_up = True
+        compose(row, path, "up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "90")
+        compose(row, path, "ps", "-a")
+        stage = "health"
+        data["health"] = check_health(row, lambda *args, **kwargs: compose(row, path, *args, **kwargs))
+        state = {"ok": "application_health_ok", "failed": "application_health_failed",
+                 "not_configured": "containers_started_application_check_pending"}[data["health"]["state"]]
+        if state == "application_health_failed":
+            raise LabError("Application health check failed.", state)
+        data.update(state=state, stage="complete")
+    except (LabError, ValueError, OSError) as exc:
+        state = getattr(exc, "state", "command_failed")
+        if state == "command_failed" and stage == "container_start":
+            state = "container_start_failed"
+        if state == "command_failed" and stage == "image_prepare":
+            state = "image_prepare_failed"
+        data.update(state=state, stage=stage, error=str(exc))
+        # Capture diagnostics and clean up only a project started by this attempt.
+        if attempted_up and path is not None:
+            try:
+                logs = compose(row, path, "logs", "--no-color", "--tail", "50", capture=True)
+                data["container_logs_tail"] = logs[-16000:]
+            except (LabError, OSError):
+                pass
+            if not was_running:
+                try:
+                    compose(row, path, "down")
+                    data["cleanup"] = "completed"
+                except LabError as cleanup:
+                    data["cleanup"] = str(cleanup)
+        record(row, data)
+        print(f"Result: {state}\nEvidence: {results(row)}")
+        raise
+    record(row, data)
+    print(f"Result: {data['state']}\nEvidence: {results(row)}")
+
+
+def summary(table):
+    counts = Counter()
+    for row in table.values():
+        path = results(row) / "run.json"
+        if path.exists():
+            data = json.loads(path.read_text())
+            state = data.get("state", "unknown")
+        else:
+            state = "manual_review" if row["mode"] == "manual_review" else "not_tested"
+        counts[state] += 1
+        print(f'{row["cve_id"]:<16} {row["product"]:<24} {state}')
+    print("\nLatest recorded attempt per CVE (not an exploit test or proof of a second clean start):")
+    for state, count in sorted(counts.items()):
+        print(f"  {state}: {count}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["list", "start", "status", "stop"])
+    parser.add_argument("command", choices=["list", "summary", "start", "status", "stop"])
     parser.add_argument("cve", nargs="?")
     args = parser.parse_args()
     table = cases()
+    if args.command == "summary":
+        if args.cve:
+            parser.error("summary takes no CVE ID")
+        summary(table)
+        return
     if args.command == "list":
         if args.cve:
             parser.error("list takes no CVE ID")
@@ -208,14 +298,18 @@ def main():
         start(row)
     else:
         path = results(row) / "compose.generated.json"
-        if not path.is_file():
-            raise LabError("No managed Compose file yet. Nothing to manage.")
-        # Never act on the earlier manually-created Compose project.
+        # Failed preflight may have an audit record but no Compose file.
         if args.command == "status":
-            compose(row, path, "ps", "-a")
+            if path.is_file():
+                compose(row, path, "ps", "-a")
+            else:
+                print("No managed Compose file yet.")
             if (results(row) / "run.json").is_file():
                 print((results(row) / "run.json").read_text())
         else:
+            if not path.is_file():
+                print("No managed Compose file; nothing to stop.")
+                return
             compose(row, path, "down")  # intentionally no -v
 
 

@@ -6,5 +6,16 @@
   "reference_os": "Ubuntu 26.04.1 LTS",
   "reference_kernel": "7.0.0-44-generic",
   "reference_arch": "amd64",
-  "falco_service": "falco-modern-bpf.service"
+  "falco_service": "falco-modern-bpf.service",
+  "launcher_version": "1.1",
+  "reviewed_builds": {
+    "CVE-2021-41773": {
+      "service": "apache",
+      "dockerfile": "Dockerfile",
+      "dockerfile_sha256": "5cbbee921ff77f6bf06c8dece361fc47bdd8778eb76f676cdbd2f0e45d41bf20",
+      "base_tag": "vulhub/httpd:2.4.49",
+      "base_digest": "sha256:a6c32432b1ed40818488e238769e962a4151ef3b74b54416d9d5d396ba8cab5f",
+      "local_image": "cve2patch-local/httpd:2.4.49-managed"
+    }
+  }
 }

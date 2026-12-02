@@ -49,62 +49,101 @@ valore per setup e launcher). Il repository Vulhub è fissato al commit
 `9b90d4276f84feed6333286afeb7e1250379a1da`. Un clone esistente diverso o
 con modifiche tracciate non viene resettato. I risultati precedenti non vengono toccati.
 
-## 2. Avviare il primo caso
+## 2. Avvio, arresto e verifica
 
-Prima, se Grafana è ancora attivo dal test manuale, fermare soltanto
-quell'istanza con il file Compose locale usato in precedenza:
-
-```bash
-cd ~/CVE2Patch-lab/vulhub/grafana/CVE-2021-43798
-sudo docker compose -f docker-compose.lab.yml down
-```
-
-Tornare alla cartella di progetto contenente `lab/`, quindi:
+Aggiornamento launcher 1.1: sostituire i file della cartella `lab/` con
+quelli di questo archivio. Il setup e le 20 CVE rimangono invariati:
+nessun reinstall di Docker/Falco e nessuna modifica al notebook.
+Verificare che gli ambienti precedenti siano spenti.
 
 ```bash
+bash lab/setup.sh --check
 python3 lab/lab.py list
-python3 lab/lab.py start CVE-2021-43798
-python3 lab/lab.py status CVE-2021-43798
-python3 lab/lab.py stop CVE-2021-43798
-python3 lab/lab.py start CVE-2021-43798
-python3 lab/lab.py stop CVE-2021-43798
+python3 lab/lab.py summary
 ```
 
-Il secondo avvio controlla che l'ambiente sia ricreabile. Il launcher usa
-un progetto Compose distinto da quello manuale, non modifica il file Vulhub
-originale, pubblica le porte solo su 127.0.0.1, non avvia due progetti
-gestiti contemporaneamente e non rimuove volumi con `down -v`.
-Non avvia automaticamente configurazioni con accesso all'host, build locali,
-risorse esterne o opzioni non coperte dai controlli. Questi casi
-richiedono revisione specifica, non una disattivazione dei controlli.
+Per esempio, per Apache, già verificato manualmente:
 
-Grafana: health endpoint normale, versione 8.2.6, database ok.
-Risultato atteso: `application_health_ok`. Gli altri casi per ora
-possono risultare `containers_started_application_check_pending`:
-container running/healthy per Compose non equivale a verifica applicativa.
+```bash
+python3 lab/lab.py start CVE-2021-41773
+python3 lab/lab.py status CVE-2021-41773
+python3 lab/lab.py stop CVE-2021-41773
+```
+
+Ripetere start/stop per verificare la ricreazione. `start` prepara l'immagine
+nativa linux/amd64, controlla il suo identificativo, normalizza Compose e
+avvia con pull automatico e build implicita disabilitati. Gli ambienti con
+architettura incompatibile o disponibilità insufficiente vengono registrati.
+Se manca un'immagine nativa, tenta il download esplicitamente AMD64; distingue
+un'incompatibilità confermata da un errore generico di registry/rete.
+
+Le build locali sono ammesse solo tramite allowlist `reviewed_builds` in
+`lab_config.json`. Per Apache l'approvazione riguarda solo il Dockerfile
+visto nel terminale, verificato con SHA-256, e l'immagine base con il digest
+osservato nel pull originale. Una copia temporanea usa il digest esplicito
+e la build avviene senza rete nei RUN e senza contesto aggiuntivo; il
+Dockerfile e il checkout Vulhub non sono modificati.
+La preparazione viene rieseguita anche ai successivi avvii (la cache Docker
+può evitare la ripetizione del lavoro). Il tag locale gestito è distinto
+dall'immagine manuale precedente. Non vengono autorizzate altre build
+per analogia: occorre approvare esplicitamente i Dockerfile dopo revisione.
+
+Il launcher mantiene porte su `127.0.0.1`, rifiuta configurazioni con
+accesso non previsto all'host, risorse esterne e privilegi aggiuntivi.
+Non rimuove volumi con `down -v`. Non avvia due diverse CVE gestite
+contemporaneamente. Eseguire esclusivamente nella VM isolata.
+In caso di errore dopo l'avvio, prova a fermare il progetto se creato
+nell'esecuzione corrente e registra l'esito della pulizia.
+
+Controlli applicativi (nessuna riproduzione della vulnerabilità):
+
+| CVE | Controllo |
+|---|---|
+| CVE-2021-43798 (Grafana) | HTTP 200, versione 8.2.6 e database ok nel JSON health |
+| CVE-2025-30208 (Vite) | HTTP 200 sulla root, versione 6.2.2 dai log |
+| CVE-2021-41773 (Apache) | HTTP 200 sulla root, versione 2.4.49 da httpd -v |
+| Altri | Nessun controllo applicativo ancora definito |
+
+Le CVE non ancora configurate possono risultare
+`containers_started_application_check_pending`: running/healthy per
+Compose non equivale a verifica applicativa. Per aiohttp la variante
+osservata era ARM64; il launcher tenta la variante nativa e registra
+`blocked_architecture` se Docker conferma l'incompatibilità.
 Polkit resta in revisione manuale. Un esito negativo non esclude una CVE.
 
-## 3. Evidenza e struttura
+## 3. Evidenza, storico e riepilogo
 
-I risultati vengono salvati in
-`~/CVE2Patch-lab/managed_results/<CVE-ID>/` (fuori dal repository).
+Risultati fuori dal repository:
+`~/CVE2Patch-lab/managed_results/<CVE-ID>/`.
 
 - `compose.generated.json`: configurazione Compose normalizzata e isolata.
-- `run.json`: risultato dell'ultimo avvio riuscito a raggiungere la fase
-  di registrazione, timestamp UTC, commit, versione del kernel,
-  versioni Docker/Compose/Falco, digest disponibili e hash dei file di regole.
-  Non è un audit storico; lo status distingue lo stato corrente dei container
-  dall'ultimo risultato registrato. Il digest potrebbe non essere disponibile
-  per alcune immagini; i tag remoti possono mutare. Registrare e in futuro
-  fissare i digest verificati è necessario per una riproducibilità più forte.
+- `run.json`: esito dell'ultimo tentativo (anche se non è stato avviato
+  alcun container), timestamp UTC, commit, versioni, identificativi e
+  digest disponibili delle immagini, verifica di salute, hash regole Falco,
+  fase ed eventuale errore. Un'immagine locale può non avere RepoDigests;
+  il suo identificativo viene comunque registrato.
+- `history/*.json`: registrazione distinta di ogni nuovo tentativo.
+- `compose.v1.json` e `history/legacy-v1.json`: backup della configurazione
+  precedente e dell'ultimo esito v1, quando migrabili. Le configurazioni
+  inattese non vengono sovrascritte. I tentativi non registrati dalla
+  versione precedente non sono recuperabili automaticamente.
 - `development_set.csv`: manifest operativo derivato dal development set
   già selezionato. Nessun nuovo ranking. 20 casi: 18 NETWORK, 2 LOCAL.
-  I dati originari completi restano nel dataset di selezione.
 
-Per il primo caso la verifica manuale è già riuscita nella VM originale.
-Il launcher non è stato ancora provato con Docker nella stessa VM.
-Per gli altri casi bisogna validare il Compose e definire un controllo
-applicativo pertinente; non si promette avvio automatico per tutti.
+`summary` riassume gli ultimi tentativi registrati, non certifica la
+riproducibilità in due avvii distinti né l'osservabilità della vulnerabilità.
+Lo stato manuale storico di Vite e Apache non viene inventato come esito
+automatico: occorre ripetere il test con questa versione.
+L'hash di Compose e gli identificativi delle immagini consentono
+confronti successivi; salvo il base digest di Apache gli altri tag non
+sono ancora pinning completo. `status` mostra stato live dei container
+(se presenti) e ultimo record, anche per tentativi bloccati.
+
+Situazione osservata sulla VM prima di questo aggiornamento:
+Grafana due avvii automatici e health ok; Vite due avvii e controllo
+HTTP manuale; Apache build e un avvio manuali con HTTP e versione ok;
+aiohttp variante ARM64 incompatibile. Il nuovo launcher non è stato
+ancora provato sulla VM: solo test offline e mock.
 
 ## 4. Test offline
 
@@ -127,6 +166,9 @@ Consultazione documentazione ufficiale: 2 dicembre 2026.
 - Docker Engine Ubuntu: https://docs.docker.com/engine/install/ubuntu/
 - Docker Compose config: https://docs.docker.com/reference/cli/docker/compose/config/
 - Docker Compose up: https://docs.docker.com/reference/cli/docker/compose/up/
+- Docker image inspect: https://docs.docker.com/reference/cli/docker/image/inspect/
+- Docker image pull: https://docs.docker.com/reference/cli/docker/image/pull/
+- Docker build: https://docs.docker.com/reference/cli/docker/buildx/build/
 - Falco pacchetti: https://falco.org/docs/setup/packages/
 - Vulhub: https://github.com/vulhub/vulhub
 - Dati locali: tesi7.txt, development_set.csv, output terminale della VM

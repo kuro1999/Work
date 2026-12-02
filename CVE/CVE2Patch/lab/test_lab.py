@@ -45,5 +45,142 @@ class LabTests(unittest.TestCase):
         with self.assertRaises(LabError):
             safe_config(c)
 
+
+# Offline tests: no Docker socket or network access required.
+import hashlib
+import io
+import json
+import tempfile
+from pathlib import Path
+from unittest.mock import patch, Mock
+import lab
+import launcher_support as support
+
+class LauncherV2Tests(unittest.TestCase):
+    def test_platform(self):
+        c = safe_config(copy.deepcopy(GRAFANA))
+        self.assertEqual(lab.native_platform(c), "linux/amd64")
+        self.assertEqual(c["services"]["web"]["pull_policy"], "never")
+        c["services"]["web"]["platform"] = "linux/arm64"
+        with self.assertRaises(LabError) as raised:
+            lab.native_platform(c)
+        self.assertEqual(raised.exception.state, "blocked_architecture")
+
+    def test_native_image_uses_cache(self):
+        info = {"id": "test", "platform": "linux/amd64", "repo_digests": []}
+        with patch.object(support, "native_image", return_value=info), patch.object(support, "probe") as probe:
+            self.assertEqual(support.ensure_image("test:1", "linux/amd64"), info)
+            probe.assert_not_called()
+
+    def test_no_architecture_variant(self):
+        with patch.object(support, "native_image", return_value=None), patch.object(
+            support, "probe", return_value=Mock(returncode=1, stdout="", stderr="no matching manifest for linux/amd64")
+        ):
+            with self.assertRaises(LabError) as raised:
+                support.ensure_image("test:1", "linux/amd64")
+            self.assertEqual(raised.exception.state, "blocked_architecture")
+
+    def test_registry_failure_not_mislabeled(self):
+        with patch.object(support, "native_image", return_value=None), patch.object(
+            support, "probe", return_value=Mock(returncode=1, stdout="", stderr="connection timeout")
+        ):
+            with self.assertRaises(LabError) as raised:
+                support.ensure_image("test:1", "linux/amd64")
+            self.assertEqual(raised.exception.state, "image_pull_failed")
+
+    def test_successful_pull_is_verified(self):
+        info = {"id": "native", "platform": "linux/amd64", "repo_digests": []}
+        with patch.object(support, "native_image", side_effect=[None, info]) as inspect, patch.object(
+            support, "probe", return_value=Mock(returncode=0, stdout="", stderr="")
+        ) as probe:
+            self.assertEqual(support.ensure_image("test:1", "linux/amd64"), info)
+            probe.assert_called_once_with("sudo", "docker", "pull", "--platform", "linux/amd64", "test:1")
+            self.assertEqual(inspect.call_count, 2)
+
+    def test_foreign_image_even_after_pull(self):
+        with patch.object(support, "native_image", return_value=None), patch.object(
+            support, "probe", side_effect=[Mock(returncode=0, stdout="", stderr=""),
+                                          Mock(returncode=0, stdout="linux/arm64\n", stderr="")]
+        ):
+            with self.assertRaises(LabError) as raised:
+                support.ensure_image("test:1", "linux/amd64")
+            self.assertEqual(raised.exception.state, "blocked_architecture")
+
+    def test_build_approval_and_tamper(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            file = path / "Dockerfile"
+            file.write_text("FROM example/base:1\nRUN true\n")
+            approval = {"test": {"service": "web", "dockerfile": "Dockerfile",
+                                 "dockerfile_sha256": hashlib.sha256(file.read_bytes()).hexdigest(),
+                                 "base_tag": "example/base:1", "base_digest": "sha256:" + "1"*64,
+                                 "local_image": "local/test:1"}}
+            original = {"services": {"web": {"build": {"context": temp, "dockerfile": "Dockerfile"}}}}
+            c = copy.deepcopy(original)
+            plans = support.reviewed_builds({"cve_id": "test"}, c, path, approval)
+            self.assertNotIn("build", c["services"]["web"])
+            self.assertEqual(c["services"]["web"]["image"], "local/test:1")
+            self.assertTrue(plans[0]["dockerfile"].startswith("FROM example/base:1@sha256:"))
+            self.assertEqual(file.read_text(), "FROM example/base:1\nRUN true\n")
+            with self.assertRaises(LabError):
+                support.reviewed_builds({"cve_id": "other"}, copy.deepcopy(original), path, approval)
+            file.write_text("FROM example/base:2\n")
+            with self.assertRaises(LabError):
+                support.reviewed_builds({"cve_id": "test"}, copy.deepcopy(original), path, approval)
+
+    def test_http_and_version_checks(self):
+        class Response(io.BytesIO):
+            status = 200
+        for cve, body, stdout in (
+            ("CVE-2021-43798", b'{"version":"8.2.6","database":"ok"}', ""),
+            ("CVE-2025-30208", b"", "web-1 | VITE v6.2.2  ready in 124 ms"),
+            ("CVE-2021-41773", b"", "Server version: Apache/2.4.49 (Unix)"),
+        ):
+            with self.subTest(cve=cve), patch.object(support, "build_opener") as opener:
+                opener.return_value.open.return_value = Response(body)
+                result = support.check_health(cases()[cve], Mock(return_value=stdout), attempts=1)
+                self.assertEqual(result["state"], "ok")
+
+    def test_wrong_version_and_unknown_health(self):
+        class Response(io.BytesIO):
+            status = 200
+        with patch.object(support, "build_opener") as opener:
+            opener.return_value.open.return_value = Response(b"")
+            self.assertEqual(support.check_health(cases()["CVE-2025-30208"],
+                Mock(return_value="VITE v6.2.3 ready"), attempts=1)["state"], "failed")
+        self.assertEqual(support.check_health(cases()["CVE-2019-15107"], None)["state"], "not_configured")
+        row = dict(cases()["CVE-2025-30208"], health_url="http://example.org")
+        with self.assertRaises(LabError):
+            support.check_health(row, None, attempts=1)
+
+    def test_preserve_v1_config_and_history(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(lab, "HOME", Path(temp)):
+            row = cases()["CVE-2021-43798"]
+            old = safe_config(copy.deepcopy(GRAFANA))
+            modern = copy.deepcopy(old)
+            lab.native_platform(modern)
+            directory = lab.results(row)
+            lab.write_json(directory / "compose.generated.json", old)
+            lab.write_json(directory / "run.json", {"state": "old"})
+            lab.store_config(row, modern, old)
+            self.assertEqual(json.loads((directory / "compose.v1.json").read_text()), old)
+            lab.record(row, {"state": "application_health_ok"})
+            lab.record(row, {"state": "blocked_architecture"})
+            self.assertEqual(len(list((directory / "history").glob("*.json"))), 3)
+            self.assertEqual(json.loads((directory / "history" / "legacy-v1.json").read_text())["state"], "old")
+            with self.assertRaises(LabError):
+                lab.store_config(row, {"different": 1}, old)
+
+    def test_failed_preflight_creates_audit(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(lab,"HOME",Path(temp)), patch.object(
+            lab, "source", side_effect=LabError("manual", "review_required")
+        ):
+            row = cases()["CVE-2021-4034"]
+            with self.assertRaises(LabError):
+                lab.start(row)
+            event = json.loads((lab.results(row) / "run.json").read_text())
+            self.assertEqual(event["state"], "review_required")
+            self.assertEqual(event["stage"], "preflight")
+
 if __name__ == "__main__":
     unittest.main()
