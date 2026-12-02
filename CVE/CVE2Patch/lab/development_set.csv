@@ -8,7 +8,7 @@ selection_order,ranking,cve_id,product,attack_vector,score,vulhub_path,mode,heal
 7,88,CVE-2025-29927,Next.js,NETWORK,65.0,next.js/CVE-2025-29927,compose,,,
 8,10,CVE-2020-7247,OpenSMTPD,NETWORK,85.0,opensmtpd/CVE-2020-7247,compose,,,
 9,68,CVE-2020-1938,Apache Tomcat,NETWORK,70.0,tomcat/CVE-2020-1938,compose,,,
-10,83,CVE-2022-44268,ImageMagick,NETWORK,65.0,imagemagick/CVE-2022-44268,compose,,,
+10,83,CVE-2022-44268,ImageMagick,NETWORK,65.0,imagemagick/CVE-2022-44268,compose,http://127.0.0.1:8080/,7.1.0-49,imagemagick_http
 11,37,CVE-2026-24061,GNU Inetutils,NETWORK,83.33,inetutils/CVE-2026-24061,compose,,,
 12,45,CVE-2022-0543,Redis,NETWORK,80.0,redis/CVE-2022-0543,compose,,,
 13,25,CVE-2023-38646,Metabase,NETWORK,85.0,metabase/CVE-2023-38646,compose,,,

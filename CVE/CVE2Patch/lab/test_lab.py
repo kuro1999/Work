@@ -132,6 +132,7 @@ class LauncherV2Tests(unittest.TestCase):
             ("CVE-2021-43798", '{"version":"8.2.6","database":"ok"}', ""),
             ("CVE-2025-30208", "", "web-1 | VITE v6.2.2  ready in 124 ms"),
             ("CVE-2021-41773", "", "Server version: Apache/2.4.49 (Unix)"),
+            ("CVE-2022-44268", "", "Version: ImageMagick 7.1.0-49 beta Q16-HDRI x86_64"),
         ):
             with self.subTest(cve=cve), patch.object(support, "http_probe", return_value=(200, body)):
                 command = Mock(return_value=stdout)
@@ -141,6 +142,8 @@ class LauncherV2Tests(unittest.TestCase):
                     self.assertTrue(command.call_args.kwargs["merge_stderr"])
                     self.assertTrue(command.call_args.kwargs["noninteractive"])
                     self.assertEqual(command.call_args.kwargs["timeout"], 12)
+                    if cve == "CVE-2021-41773":
+                        self.assertEqual(command.call_args.args, ("exec", "-T", "--interactive=false", "apache", "httpd", "-v"))
 
     def test_wrong_version_and_unknown_health(self):
         with patch.object(support, "http_probe", return_value=(200, "")):
@@ -180,6 +183,12 @@ class LauncherV2Tests(unittest.TestCase):
             lab.run(sys.executable, "-c", "import time; time.sleep(2)", capture=True, timeout=0.1)
         self.assertEqual(raised.exception.state, "command_timeout")
 
+    def test_noninteractive_process_receives_eof(self):
+        import sys
+        output = lab.run(sys.executable, "-c", "import sys; print(repr(sys.stdin.read()))",
+                         capture=True, timeout=3, close_stdin=True)
+        self.assertEqual(output.strip(), "''")
+
     def test_preserve_v1_config_and_history(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(lab, "HOME", Path(temp)):
             row = cases()["CVE-2021-43798"]
@@ -208,6 +217,58 @@ class LauncherV2Tests(unittest.TestCase):
             event = json.loads((lab.results(row) / "run.json").read_text())
             self.assertEqual(event["state"], "review_required")
             self.assertEqual(event["stage"], "preflight")
+
+class ReviewedMountTests(unittest.TestCase):
+    def fixture(self, path):
+        file = path / "index.php"
+        file.write_text("test file")
+        approval = {"test": [{"service": "web", "source": "index.php",
+            "target": "/var/www/html/index.php", "sha256": hashlib.sha256(file.read_bytes()).hexdigest()}]}
+        config = copy.deepcopy(GRAFANA)
+        config["services"]["web"]["volumes"] = [{"type": "bind", "source": str(file),
+            "target": "/var/www/html/index.php", "bind": {"create_host_path": True}}]
+        return file, approval, config
+
+    def test_exact_mount_is_read_only(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            file, approval, config = self.fixture(path)
+            evidence = []
+            normalized = lab.safe_config(config, {"cve_id": "test"}, path, approval, evidence)
+            mount = normalized["services"]["web"]["volumes"][0]
+            self.assertTrue(mount["read_only"])
+            self.assertFalse(mount["bind"]["create_host_path"])
+            self.assertEqual(evidence[0]["sha256"], approval["test"][0]["sha256"])
+            self.assertEqual(file.read_text(), "test file")
+
+    def test_wrong_service_target_source_and_options_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            file, approval, original = self.fixture(path)
+            for updates in ({"source": str(path)}, {"source": "/etc/passwd"}, {"target": "/tmp/index.php"},
+                            {"bind": {"propagation": "rshared"}}, {"consistency": "cached"}):
+                with self.subTest(updates=updates), self.assertRaises(LabError):
+                    c = copy.deepcopy(original)
+                    c["services"]["web"]["volumes"][0].update(updates)
+                    lab.safe_config(c, {"cve_id": "test"}, path, approval)
+            with self.assertRaises(LabError):
+                lab.safe_config(copy.deepcopy(original), {"cve_id": "other"}, path, approval)
+            with self.assertRaises(LabError):
+                lab.safe_config(copy.deepcopy(original), {"cve_id": "test"}, path, {})
+
+    def test_tampered_and_symlink_files_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            file, approval, original = self.fixture(path)
+            file.write_text("modified")
+            with self.assertRaises(LabError):
+                lab.safe_config(copy.deepcopy(original), {"cve_id": "test"}, path, approval)
+            file.unlink()
+            substitute = path / "substitute.php"
+            substitute.write_text("test file")
+            file.symlink_to(substitute)
+            with self.assertRaises(LabError):
+                lab.safe_config(copy.deepcopy(original), {"cve_id": "test"}, path, approval)
 
 if __name__ == "__main__":
     unittest.main()

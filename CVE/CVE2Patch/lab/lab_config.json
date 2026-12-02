@@ -7,7 +7,7 @@
   "reference_kernel": "7.0.0-44-generic",
   "reference_arch": "amd64",
   "falco_service": "falco-modern-bpf.service",
-  "launcher_version": "1.1.1",
+  "launcher_version": "1.2",
   "reviewed_builds": {
     "CVE-2021-41773": {
       "service": "apache",
@@ -17,5 +17,15 @@
       "base_digest": "sha256:a6c32432b1ed40818488e238769e962a4151ef3b74b54416d9d5d396ba8cab5f",
       "local_image": "cve2patch-local/httpd:2.4.49-managed"
     }
+  },
+  "reviewed_mounts": {
+    "CVE-2022-44268": [
+      {
+        "service": "web",
+        "source": "index.php",
+        "target": "/var/www/html/index.php",
+        "sha256": "8c08e251f3e806b3130144035513b1e67ce7db7a675abe79d9bdee76195bd074"
+      }
+    ]
   }
 }

@@ -99,6 +99,35 @@ def reviewed_builds(row, config, source_dir, approvals):
     return plans
 
 
+def reviewed_mount(row, service, volume, source_dir, approvals):
+    """Allow only an exact reviewed regular file, mounted read-only."""
+    if row is None or source_dir is None:
+        raise LabError(f"{service}: host bind/unknown volume requires manual review.")
+    if set(volume) - {"type", "source", "target", "read_only", "bind"}:
+        raise LabError(f"{service}: unsupported bind options require manual review.")
+    options = volume.get("bind") or {}
+    if not isinstance(options, dict) or set(options) - {"create_host_path"}:
+        raise LabError(f"{service}: unsupported bind options require manual review.")
+    root = Path(source_dir).resolve()
+    src = Path(volume.get("source", ""))
+    for approval in approvals.get(row["cve_id"], []):
+        expected = root / approval["source"]
+        if approval["service"] != service or approval["target"] != volume.get("target"):
+            continue
+        if not src.is_absolute() or src != expected:
+            continue
+        if not src.is_file() or src.is_symlink() or src.resolve() != expected or not src.is_relative_to(root):
+            raise LabError(f"{service}: bind source must be a regular, non-symlink file in the reviewed source directory.")
+        observed = hashlib.sha256(src.read_bytes()).hexdigest()
+        if observed != approval["sha256"]:
+            raise LabError(f"{service}: bind source hash does not match the reviewed file.")
+        volume["read_only"] = True
+        volume["bind"] = {"create_host_path": False}
+        return {"service": service, "source": approval["source"], "target": approval["target"],
+                "sha256": observed, "read_only": True}
+    raise LabError(f"{service}: host bind/unknown volume requires manual review.")
+
+
 def build_image(plan, platform, run):
     base = ensure_image(plan["base"], platform)
     # Reviewed Dockerfile has no COPY/ADD or external build-time downloads.
@@ -143,7 +172,7 @@ def check_health(row, compose_call, attempts=6, delay=2):
     if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.username or parsed.password:
         raise LabError("Health endpoint must be HTTP on IPv4 loopback.")
     version = row["expected_version"]
-    if kind not in ("grafana_json", "vite_http", "apache_http"):
+    if kind not in ("grafana_json", "vite_http", "apache_http", "imagemagick_http"):
         raise LabError(f"Unknown health check: {kind}")
     if not version:
         raise LabError("Missing expected application version.")
@@ -176,9 +205,12 @@ def check_health(row, compose_call, attempts=6, delay=2):
         if kind == "vite_http":
             output = compose_call("logs", "--no-color", "--tail", "100", "web", **opts)
             match = re.search(r"\bVITE\s+v([\d.]+)\s+ready\b", output)
-        else:
+        elif kind == "apache_http":
             output = compose_call("exec", "-T", "--interactive=false", "apache", "httpd", "-v", **opts)
             match = re.search(r"Server version:\s*Apache/([\d.]+)", output)
+        else:
+            output = compose_call("exec", "-T", "--interactive=false", "web", "convert", "-version", **opts)
+            match = re.search(r"Version:\s*ImageMagick\s+([\d.]+-\d+)\b", output)
         observed = match.group(1) if match else None
         if observed != version:
             raise ValueError(f"Expected version {version}, observed {observed}; output: {output[-1000:].strip()}")

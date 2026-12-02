@@ -51,7 +51,7 @@ con modifiche tracciate non viene resettato. I risultati precedenti non vengono 
 
 ## 2. Avvio, arresto e verifica
 
-Aggiornamento launcher 1.1.1: sostituire i file della cartella `lab/` con
+Aggiornamento launcher 1.2: sostituire i file della cartella `lab/` con
 quelli di questo archivio. Il setup e le 20 CVE rimangono invariati:
 nessun reinstall di Docker/Falco e nessuna modifica al notebook.
 Verificare che gli ambienti precedenti siano spenti.
@@ -88,6 +88,13 @@ può evitare la ripetizione del lavoro). Il tag locale gestito è distinto
 dall'immagine manuale precedente. Non vengono autorizzate altre build
 per analogia: occorre approvare esplicitamente i Dockerfile dopo revisione.
 
+Montaggi file verificati: la allowlist `reviewed_mounts` consente esclusivamente
+il file `index.php` dell'ambiente ImageMagick, con SHA-256 e destinazione
+verificati. Rifiuta symlink, directory, file alterati, opzioni aggiuntive e
+altri bind mount. Imposta il singolo file in sola lettura e
+`create_host_path: false`, senza modificare il file Vulhub originale.
+Il record contiene l'evidenza del montaggio autorizzato.
+
 Il launcher mantiene porte su `127.0.0.1`, rifiuta configurazioni con
 accesso non previsto all'host, risorse esterne e privilegi aggiuntivi.
 Non rimuove volumi con `down -v`. Non avvia due diverse CVE gestite
@@ -96,10 +103,10 @@ In caso di errore dopo l'avvio, prova a fermare il progetto se creato
 nell'esecuzione corrente e registra l'esito della pulizia.
 
 Controlli applicativi (nessuna riproduzione della vulnerabilità):
-la versione 1.1.1 usa curl con timeout e senza proxy, stampa ogni tentativo
+il launcher usa curl con timeout e senza proxy, stampa ogni tentativo
 e interrompe il controllo versione dopo 12 secondi. Il comando versione
 unisce stdout e stderr e usa sudo non interattivo per evitare attese
-invisibili; autenticarsi con `sudo -v` prima di avviare se necessario.
+invisibili; Compose exec usa anche --interactive=false e input chiuso. autenticarsi con `sudo -v` prima di avviare se necessario.
 Un'interruzione da tastiera viene registrata quando possibile.
 
 | CVE | Controllo |
@@ -107,6 +114,7 @@ Un'interruzione da tastiera viene registrata quando possibile.
 | CVE-2021-43798 (Grafana) | HTTP 200, versione 8.2.6 e database ok nel JSON health |
 | CVE-2025-30208 (Vite) | HTTP 200 sulla root, versione 6.2.2 dai log |
 | CVE-2021-41773 (Apache) | HTTP 200 sulla root, versione 2.4.49 da httpd -v |
+| CVE-2022-44268 (ImageMagick) | HTTP 200 sulla root, versione 7.1.0-49 da convert -version |
 | Altri | Nessun controllo applicativo ancora definito |
 
 Le CVE non ancora configurate possono risultare
@@ -147,8 +155,9 @@ sono ancora pinning completo. `status` mostra stato live dei container
 Situazione osservata sulla VM prima di questo aggiornamento:
 Grafana due avvii automatici e health ok; Vite due avvii e controllo
 HTTP manuale; Apache build e un avvio manuali con HTTP e versione ok;
-aiohttp variante ARM64 incompatibile. Il nuovo launcher non è stato
-ancora provato sulla VM: solo test offline e mock.
+aiohttp variante ARM64 incompatibile. Il supporto attuale alle build, il setup e la correzione non interattiva sono
+stati provati sulla VM. Il nuovo montaggio autorizzato e il suo health check
+automatico non sono ancora stati provati con Docker; 23 test offline passati.
 
 ## 4. Test offline
 
@@ -171,6 +180,7 @@ Consultazione documentazione ufficiale: 2 dicembre 2026.
 - Docker Engine Ubuntu: https://docs.docker.com/engine/install/ubuntu/
 - Docker Compose config: https://docs.docker.com/reference/cli/docker/compose/config/
 - Docker Compose up: https://docs.docker.com/reference/cli/docker/compose/up/
+- Docker Compose volumes: https://docs.docker.com/reference/compose-file/services/#volumes
 - Docker image inspect: https://docs.docker.com/reference/cli/docker/image/inspect/
 - Docker image pull: https://docs.docker.com/reference/cli/docker/image/pull/
 - Docker build: https://docs.docker.com/reference/cli/docker/buildx/build/

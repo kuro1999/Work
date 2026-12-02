@@ -11,7 +11,7 @@ import uuid
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from launcher_support import LabError, ensure_image, reviewed_builds, build_image, check_health
+from launcher_support import LabError, ensure_image, reviewed_builds, build_image, check_health, reviewed_mount
 
 HERE = Path(__file__).resolve().parent
 CONFIG = json.loads((HERE / "lab_config.json").read_text())
@@ -80,7 +80,7 @@ def preflight():
     run("sudo", "docker", "info", "--format", "{{.ServerVersion}}", capture=True)
 
 
-def safe_config(config):
+def safe_config(config, row=None, source_dir=None, approvals=None, mount_evidence=None):
     """Conservative subset of Compose: refuse unusual host access."""
     if not config.get("services"):
         raise LabError("Empty Compose configuration.")
@@ -98,7 +98,13 @@ def safe_config(config):
         if service.get("build") or not service.get("image"):
             raise LabError(f"{name}: local build or missing image requires manual review.")
         for volume in service.get("volumes", []):
-            if not isinstance(volume, dict) or volume.get("type") not in ("volume", "tmpfs"):
+            if not isinstance(volume, dict):
+                raise LabError(f"{name}: host bind/unknown volume requires manual review.")
+            if volume.get("type") == "bind":
+                evidence = reviewed_mount(row, name, volume, source_dir, approvals or {})
+                if mount_evidence is not None:
+                    mount_evidence.append(evidence)
+            elif volume.get("type") not in ("volume", "tmpfs"):
                 raise LabError(f"{name}: host bind/unknown volume requires manual review.")
         for port in service.get("ports", []):
             if not isinstance(port, dict) or not port.get("published"):
@@ -212,7 +218,9 @@ def start(row):
         if config.get("name") != project(row) or not config.get("services"):
             raise LabError("Unexpected Compose project name or empty services.")
         plans = reviewed_builds(row, config, src.parent, CONFIG.get("reviewed_builds", {}))
-        config = safe_config(config)
+        mounts = []
+        config = safe_config(config, row, src.parent, CONFIG.get("reviewed_mounts", {}), mounts)
+        data["reviewed_mounts"] = mounts
         # Compare with v1 prior to adding the native-platform and no-pull settings.
         legacy = json.loads(json.dumps(config)) if not plans else None
         stage = "image_prepare"
