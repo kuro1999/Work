@@ -177,7 +177,7 @@ def check_health(row, compose_call, attempts=6, delay=2):
             output = compose_call("logs", "--no-color", "--tail", "100", "web", **opts)
             match = re.search(r"\bVITE\s+v([\d.]+)\s+ready\b", output)
         else:
-            output = compose_call("exec", "-T", "apache", "httpd", "-v", **opts)
+            output = compose_call("exec", "-T", "--interactive=false", "apache", "httpd", "-v", **opts)
             match = re.search(r"Server version:\s*Apache/([\d.]+)", output)
         observed = match.group(1) if match else None
         if observed != version:

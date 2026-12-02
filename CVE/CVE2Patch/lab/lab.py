@@ -18,10 +18,11 @@ CONFIG = json.loads((HERE / "lab_config.json").read_text())
 HOME = Path(os.environ.get("CVE2PATCH_LAB_HOME", str(Path.home() / "CVE2Patch-lab"))).expanduser().resolve()
 REPO = HOME / "vulhub"
 
-def run(*args, capture=False, check=True, timeout=None, merge_stderr=False):
+def run(*args, capture=False, check=True, timeout=None, merge_stderr=False, close_stdin=False):
     try:
         p = subprocess.run([str(a) for a in args], text=True,
                            stdout=subprocess.PIPE if capture else None,
+                           stdin=subprocess.DEVNULL if close_stdin else None,
                            stderr=subprocess.STDOUT if merge_stderr else None,
                            check=check, timeout=timeout)
         return p.stdout if capture else p.returncode
@@ -124,7 +125,7 @@ def compose(row, file, *args, capture=False, timeout=None, merge_stderr=False,
     sudo = ("sudo", "-n") if noninteractive else ("sudo",)
     return run(*sudo, "docker", "compose", "-p", project(row),
                "--project-directory", file.parent if file.name != "compose.generated.json" else source(row).parent,
-               "-f", file, *args, capture=capture, timeout=timeout, merge_stderr=merge_stderr)
+               "-f", file, *args, capture=capture, timeout=timeout, merge_stderr=merge_stderr, close_stdin=noninteractive)
 
 
 def metadata():
