@@ -18,14 +18,19 @@ CONFIG = json.loads((HERE / "lab_config.json").read_text())
 HOME = Path(os.environ.get("CVE2PATCH_LAB_HOME", str(Path.home() / "CVE2Patch-lab"))).expanduser().resolve()
 REPO = HOME / "vulhub"
 
-def run(*args, capture=False, check=True):
+def run(*args, capture=False, check=True, timeout=None, merge_stderr=False):
     try:
         p = subprocess.run([str(a) for a in args], text=True,
                            stdout=subprocess.PIPE if capture else None,
-                           check=check)
+                           stderr=subprocess.STDOUT if merge_stderr else None,
+                           check=check, timeout=timeout)
         return p.stdout if capture else p.returncode
+    except subprocess.TimeoutExpired as e:
+        raise LabError(f"Command timeout ({timeout}s): {' '.join(map(str, args))}", "command_timeout") from e
     except (OSError, subprocess.CalledProcessError) as e:
-        raise LabError(f"Command failed: {' '.join(map(str, args))}: {e}", "command_failed") from e
+        detail = getattr(e, "stdout", None)
+        suffix = f" | {detail[-1000:].strip()}" if detail else ""
+        raise LabError(f"Command failed: {' '.join(map(str, args))}: {e}{suffix}", "command_failed") from e
 
 
 def cases():
@@ -114,10 +119,12 @@ def safe_config(config):
     return config
 
 
-def compose(row, file, *args, capture=False):
-    return run("sudo", "docker", "compose", "-p", project(row),
+def compose(row, file, *args, capture=False, timeout=None, merge_stderr=False,
+            noninteractive=False):
+    sudo = ("sudo", "-n") if noninteractive else ("sudo",)
+    return run(*sudo, "docker", "compose", "-p", project(row),
                "--project-directory", file.parent if file.name != "compose.generated.json" else source(row).parent,
-               "-f", file, *args, capture=capture)
+               "-f", file, *args, capture=capture, timeout=timeout, merge_stderr=merge_stderr)
 
 
 def metadata():
@@ -126,7 +133,7 @@ def metadata():
                          ("compose", ("docker", "compose", "version")),
                          ("falco", ("falco", "--version"))):
         try:
-            data[key] = run(*command, capture=True).strip()
+            data[key] = run(*command, capture=True, timeout=15).strip()
         except LabError:
             data[key] = None
     rules = {}
@@ -231,23 +238,23 @@ def start(row):
         if state == "application_health_failed":
             raise LabError("Application health check failed.", state)
         data.update(state=state, stage="complete")
-    except (LabError, ValueError, OSError) as exc:
-        state = getattr(exc, "state", "command_failed")
+    except (LabError, ValueError, OSError, KeyboardInterrupt) as exc:
+        state = getattr(exc, "state", "interrupted" if isinstance(exc, KeyboardInterrupt) else "command_failed")
         if state == "command_failed" and stage == "container_start":
             state = "container_start_failed"
         if state == "command_failed" and stage == "image_prepare":
             state = "image_prepare_failed"
-        data.update(state=state, stage=stage, error=str(exc))
+        data.update(state=state, stage=stage, error=str(exc) or "Interrupted by user")
         # Capture diagnostics and clean up only a project started by this attempt.
         if attempted_up and path is not None:
             try:
-                logs = compose(row, path, "logs", "--no-color", "--tail", "50", capture=True)
+                logs = compose(row, path, "logs", "--no-color", "--tail", "50", capture=True, timeout=15, noninteractive=True)
                 data["container_logs_tail"] = logs[-16000:]
             except (LabError, OSError):
                 pass
             if not was_running:
                 try:
-                    compose(row, path, "down")
+                    compose(row, path, "down", timeout=45, noninteractive=True)
                     data["cleanup"] = "completed"
                 except LabError as cleanup:
                     data["cleanup"] = str(cleanup)
@@ -316,6 +323,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        print("Interrupted by user.", file=sys.stderr)
+        sys.exit(130)
     except (LabError, ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)

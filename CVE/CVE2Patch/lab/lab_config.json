@@ -7,7 +7,7 @@
   "reference_kernel": "7.0.0-44-generic",
   "reference_arch": "amd64",
   "falco_service": "falco-modern-bpf.service",
-  "launcher_version": "1.1",
+  "launcher_version": "1.1.1",
   "reviewed_builds": {
     "CVE-2021-41773": {
       "service": "apache",

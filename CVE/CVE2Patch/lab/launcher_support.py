@@ -7,7 +7,6 @@ import tempfile
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
-from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler
 
 
 class LabError(Exception):
@@ -116,14 +115,28 @@ def build_image(plan, platform, run):
                                "dockerfile_sha256": plan["dockerfile_sha256"]}}
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
+def http_probe(url, json_body=False):
+    """Same local HTTP check as the manually validated curl command."""
+    args = ["curl", "--disable", "--noproxy", "*", "--proto", "=http", "--connect-timeout", "3",
+            "--max-time", "5", "--silent", "--show-error"]
+    if json_body:
+        args += ["--write-out", "\n%{http_code}"]
+    else:
+        args += ["--output", "/dev/null", "--write-out", "%{http_code}"]
+    try:
+        result = subprocess.run([*args, url], text=True, capture_output=True, timeout=7)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("HTTP probe timed out") from exc
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or f"curl exited {result.returncode}")
+    body, status = result.stdout.rsplit("\n", 1) if json_body else ("", result.stdout)
+    return int(status.strip()), body
 
 
-def check_health(row, compose_call, attempts=20, delay=2):
+def check_health(row, compose_call, attempts=6, delay=2):
     kind = row.get("health_kind", "")
     if not kind:
+        print("[health] No application-specific check configured.", flush=True)
         return {"state": "not_configured"}
     url = row["health_url"]
     parsed = urlsplit(url)
@@ -134,31 +147,43 @@ def check_health(row, compose_call, attempts=20, delay=2):
         raise LabError(f"Unknown health check: {kind}")
     if not version:
         raise LabError("Missing expected application version.")
-    opener = build_opener(ProxyHandler({}), NoRedirect())
     last_error = "No response"
     for attempt in range(attempts):
+        print(f"[health] HTTP check {attempt + 1}/{attempts}: {url}", flush=True)
         try:
-            with opener.open(url, timeout=3) as response:
-                status = response.status
-                if status != 200:
-                    raise ValueError(f"Unexpected HTTP status {status}")
-                if kind == "grafana_json":
-                    body = json.loads(response.read(65536))
-                    if body.get("version") != version or body.get("database") != "ok":
-                        raise ValueError("Grafana version or database check failed")
-                    return {"state": "ok", "http_status": status, "response": body}
-            if kind == "vite_http":
-                output = compose_call("logs", "--no-color", "--tail", "100", "web", capture=True)
-                match = re.search(r"\bVITE\s+v([\d.]+)\s+ready\b", output)
-            else:
-                output = compose_call("exec", "-T", "apache", "httpd", "-v", capture=True)
-                match = re.search(r"Server version:\s*Apache/([\d.]+)", output)
-            observed = match.group(1) if match else None
-            if observed != version:
-                raise ValueError(f"Expected version {version}, observed {observed}")
-            return {"state": "ok", "http_status": status, "observed_version": observed}
-        except (OSError, ValueError, AttributeError, LabError) as exc:
+            status, body = http_probe(url, json_body=(kind == "grafana_json"))
+            print(f"[health] HTTP {status}", flush=True)
+            if status != 200:
+                raise ValueError(f"Unexpected HTTP status {status}")
+            if kind == "grafana_json":
+                payload = json.loads(body)
+                if payload.get("version") != version or payload.get("database") != "ok":
+                    raise ValueError("Grafana version or database check failed")
+                print(f"[health] Grafana {version}; database ok", flush=True)
+                return {"state": "ok", "http_status": status, "response": payload}
+            break
+        except (OSError, ValueError, AttributeError) as exc:
             last_error = str(exc)
+            print(f"[health] {last_error}", flush=True)
         if attempt + 1 < attempts:
             time.sleep(delay)
-    return {"state": "failed", "expected_version": version, "error": last_error}
+    else:
+        return {"state": "failed", "expected_version": version, "error": last_error}
+    # HTTP readiness succeeded. Do not retry a failing or hung version command silently.
+    print(f"[health] Checking actual application version (expected {version})...", flush=True)
+    try:
+        opts = {"capture": True, "timeout": 12, "merge_stderr": True, "noninteractive": True}
+        if kind == "vite_http":
+            output = compose_call("logs", "--no-color", "--tail", "100", "web", **opts)
+            match = re.search(r"\bVITE\s+v([\d.]+)\s+ready\b", output)
+        else:
+            output = compose_call("exec", "-T", "apache", "httpd", "-v", **opts)
+            match = re.search(r"Server version:\s*Apache/([\d.]+)", output)
+        observed = match.group(1) if match else None
+        if observed != version:
+            raise ValueError(f"Expected version {version}, observed {observed}; output: {output[-1000:].strip()}")
+        print(f"[health] Version confirmed: {observed}", flush=True)
+        return {"state": "ok", "http_status": status, "observed_version": observed}
+    except (OSError, ValueError, LabError) as exc:
+        print(f"[health] Version check failed: {exc}", flush=True)
+        return {"state": "failed", "http_status": status, "expected_version": version, "error": str(exc)}

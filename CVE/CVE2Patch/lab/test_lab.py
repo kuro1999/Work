@@ -48,7 +48,6 @@ class LabTests(unittest.TestCase):
 
 # Offline tests: no Docker socket or network access required.
 import hashlib
-import io
 import json
 import tempfile
 from pathlib import Path
@@ -129,29 +128,57 @@ class LauncherV2Tests(unittest.TestCase):
                 support.reviewed_builds({"cve_id": "test"}, copy.deepcopy(original), path, approval)
 
     def test_http_and_version_checks(self):
-        class Response(io.BytesIO):
-            status = 200
         for cve, body, stdout in (
-            ("CVE-2021-43798", b'{"version":"8.2.6","database":"ok"}', ""),
-            ("CVE-2025-30208", b"", "web-1 | VITE v6.2.2  ready in 124 ms"),
-            ("CVE-2021-41773", b"", "Server version: Apache/2.4.49 (Unix)"),
+            ("CVE-2021-43798", '{"version":"8.2.6","database":"ok"}', ""),
+            ("CVE-2025-30208", "", "web-1 | VITE v6.2.2  ready in 124 ms"),
+            ("CVE-2021-41773", "", "Server version: Apache/2.4.49 (Unix)"),
         ):
-            with self.subTest(cve=cve), patch.object(support, "build_opener") as opener:
-                opener.return_value.open.return_value = Response(body)
-                result = support.check_health(cases()[cve], Mock(return_value=stdout), attempts=1)
+            with self.subTest(cve=cve), patch.object(support, "http_probe", return_value=(200, body)):
+                command = Mock(return_value=stdout)
+                result = support.check_health(cases()[cve], command, attempts=1)
                 self.assertEqual(result["state"], "ok")
+                if cve != "CVE-2021-43798":
+                    self.assertTrue(command.call_args.kwargs["merge_stderr"])
+                    self.assertTrue(command.call_args.kwargs["noninteractive"])
+                    self.assertEqual(command.call_args.kwargs["timeout"], 12)
 
     def test_wrong_version_and_unknown_health(self):
-        class Response(io.BytesIO):
-            status = 200
-        with patch.object(support, "build_opener") as opener:
-            opener.return_value.open.return_value = Response(b"")
+        with patch.object(support, "http_probe", return_value=(200, "")):
             self.assertEqual(support.check_health(cases()["CVE-2025-30208"],
                 Mock(return_value="VITE v6.2.3 ready"), attempts=1)["state"], "failed")
         self.assertEqual(support.check_health(cases()["CVE-2019-15107"], None)["state"], "not_configured")
         row = dict(cases()["CVE-2025-30208"], health_url="http://example.org")
         with self.assertRaises(LabError):
             support.check_health(row, None, attempts=1)
+
+    def test_curl_output_formats_and_timeout(self):
+        with patch.object(support.subprocess, "run", return_value=Mock(returncode=0, stdout="200", stderr="")) as run:
+            self.assertEqual(support.http_probe("http://127.0.0.1:8080/"), (200, ""))
+            self.assertIn("--max-time", run.call_args.args[0])
+            self.assertEqual(run.call_args.kwargs["timeout"], 7)
+        with patch.object(support.subprocess, "run", return_value=Mock(returncode=0, stdout='{"version":"8.2.6"}\n200', stderr="")):
+            self.assertEqual(support.http_probe("http://127.0.0.1:3000/api/health", True), (200, '{"version":"8.2.6"}'))
+        with patch.object(support.subprocess, "run", side_effect=support.subprocess.TimeoutExpired("curl", 7)):
+            with self.assertRaisesRegex(ValueError, "timed out"):
+                support.http_probe("http://127.0.0.1:8080/")
+
+    def test_version_timeout_is_visible_and_bounded(self):
+        with patch.object(support, "http_probe", return_value=(200, "")):
+            command = Mock(side_effect=LabError("Command timeout (12s)", "command_timeout"))
+            result = support.check_health(cases()["CVE-2021-41773"], command)
+            self.assertEqual(result["state"], "failed")
+            self.assertEqual(result["http_status"], 200)
+            self.assertIn("timeout", result["error"])
+            self.assertEqual(command.call_count, 1)
+
+    def test_capture_stderr_and_subprocess_timeout(self):
+        import sys
+        output = lab.run(sys.executable, "-c", "import sys; print('Apache test', file=sys.stderr)",
+                         capture=True, merge_stderr=True, timeout=5)
+        self.assertIn("Apache test", output)
+        with self.assertRaises(LabError) as raised:
+            lab.run(sys.executable, "-c", "import time; time.sleep(2)", capture=True, timeout=0.1)
+        self.assertEqual(raised.exception.state, "command_timeout")
 
     def test_preserve_v1_config_and_history(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(lab, "HOME", Path(temp)):

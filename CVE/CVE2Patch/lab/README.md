@@ -51,7 +51,7 @@ con modifiche tracciate non viene resettato. I risultati precedenti non vengono 
 
 ## 2. Avvio, arresto e verifica
 
-Aggiornamento launcher 1.1: sostituire i file della cartella `lab/` con
+Aggiornamento launcher 1.1.1: sostituire i file della cartella `lab/` con
 quelli di questo archivio. Il setup e le 20 CVE rimangono invariati:
 nessun reinstall di Docker/Falco e nessuna modifica al notebook.
 Verificare che gli ambienti precedenti siano spenti.
@@ -96,6 +96,11 @@ In caso di errore dopo l'avvio, prova a fermare il progetto se creato
 nell'esecuzione corrente e registra l'esito della pulizia.
 
 Controlli applicativi (nessuna riproduzione della vulnerabilità):
+la versione 1.1.1 usa curl con timeout e senza proxy, stampa ogni tentativo
+e interrompe il controllo versione dopo 12 secondi. Il comando versione
+unisce stdout e stderr e usa sudo non interattivo per evitare attese
+invisibili; autenticarsi con `sudo -v` prima di avviare se necessario.
+Un'interruzione da tastiera viene registrata quando possibile.
 
 | CVE | Controllo |
 |---|---|
