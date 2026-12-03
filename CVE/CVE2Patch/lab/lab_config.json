@@ -26,6 +26,14 @@
         "target": "/var/www/html/index.php",
         "sha256": "8c08e251f3e806b3130144035513b1e67ce7db7a675abe79d9bdee76195bd074"
       }
+    ],
+    "CVE-2019-6116": [
+      {
+        "service": "web",
+        "source": "index.php",
+        "target": "/var/www/html/index.php",
+        "sha256": "a8a945df548fff54a8b0a608ebe7444f7c6a7b4141fb001c572fd361092e9855"
+      }
     ]
   },
   "reviewed_runtime_options": {
