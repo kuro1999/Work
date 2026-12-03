@@ -7,7 +7,7 @@
   "reference_kernel": "7.0.0-44-generic",
   "reference_arch": "amd64",
   "falco_service": "falco-modern-bpf.service",
-  "launcher_version": "1.3",
+  "launcher_version": "1.4",
   "reviewed_builds": {
     "CVE-2021-41773": {
       "service": "apache",
@@ -44,6 +44,18 @@
         "JAVA_TOOL_OPTIONS": "-XX:-UseContainerSupport"
       },
       "reason": "OpenJDK 11.0.16 cgroup v2 initialization crash in reference VM; observed workaround on 2026-12-03"
+    }
+  },
+  "blocked_cases": {
+    "CVE-2024-23334": {
+      "state": "blocked_architecture",
+      "reason": "Reference AMD64 VM; inspected Vulhub aiohttp:3.9.1 manifest offered only ARM64; exit 255 observed. Reassess image availability before changing the block.",
+      "observed_date": "2026-12-02"
+    },
+    "CVE-2021-4034": {
+      "state": "blocked_nested_virtualization",
+      "reason": "QEMU guest inside Docker inside VirtualBox; repeated CPU soft lockups and forced VM restart. Outer Falco cannot directly observe guest-kernel syscalls. Do not retry in this reference setup.",
+      "observed_date": "2026-12-03"
     }
   }
 }

@@ -1,21 +1,21 @@
-selection_order,ranking,cve_id,product,attack_vector,score,vulhub_path,mode,health_url,expected_version,health_kind
-1,82,CVE-2021-43798,Grafana,NETWORK,65.0,grafana/CVE-2021-43798,compose,http://127.0.0.1:3000/api/health,8.2.6,grafana_json
-2,84,CVE-2024-23334,aiohttp,NETWORK,65.0,python/CVE-2024-23334,compose,,,
-3,89,CVE-2025-30208,Vite,NETWORK,65.0,vite/CVE-2025-30208,compose,http://127.0.0.1:5173/,6.2.2,vite_http
-4,15,CVE-2021-41773,Apache HTTP Server,NETWORK,85.0,httpd/CVE-2021-41773,compose,http://127.0.0.1:8080/,2.4.49,apache_http
-5,4,CVE-2019-15107,Webmin,NETWORK,85.0,webmin/CVE-2019-15107,compose,,,
-6,32,CVE-2025-3248,Langflow,NETWORK,85.0,langflow/CVE-2025-3248,compose,,,
-7,88,CVE-2025-29927,Next.js,NETWORK,65.0,next.js/CVE-2025-29927,compose,,,
-8,10,CVE-2020-7247,OpenSMTPD,NETWORK,85.0,opensmtpd/CVE-2020-7247,compose,,,
-9,68,CVE-2020-1938,Apache Tomcat,NETWORK,70.0,tomcat/CVE-2020-1938,compose,,,
-10,83,CVE-2022-44268,ImageMagick,NETWORK,65.0,imagemagick/CVE-2022-44268,compose,http://127.0.0.1:8080/,7.1.0-49,imagemagick_http
-11,37,CVE-2026-24061,GNU Inetutils,NETWORK,83.33,inetutils/CVE-2026-24061,compose,,,
-12,45,CVE-2022-0543,Redis,NETWORK,80.0,redis/CVE-2022-0543,compose,,,
-13,25,CVE-2023-38646,Metabase,NETWORK,85.0,metabase/CVE-2023-38646,compose,,,
-14,49,CVE-2023-46604,Apache ActiveMQ,NETWORK,80.0,activemq/CVE-2023-46604,compose,http://127.0.0.1:8161/,5.17.3,activemq_http_tcp
-15,52,CVE-2024-36401,GeoServer,NETWORK,80.0,geoserver/CVE-2024-36401,compose,,,
-16,58,CVE-2025-32433,Erlang/OTP SSH,NETWORK,80.0,erlang/CVE-2025-32433,compose,,,
-17,33,CVE-2025-55182,React Server Components,NETWORK,85.0,react/CVE-2025-55182,compose,,,
-18,2,CVE-2021-44228,Log4j,NETWORK,100.0,log4j/CVE-2021-44228,compose,,,
-19,73,CVE-2019-6116,Ghostscript,LOCAL,65.0,ghostscript/CVE-2019-6116,compose,,,
-20,1,CVE-2021-4034,Polkit,LOCAL,100.0,polkit/CVE-2021-4034,manual_review,,,
+selection_order,ranking,cve_id,product,attack_vector,score,vulhub_path,mode
+1,82,CVE-2021-43798,Grafana,NETWORK,65.0,grafana/CVE-2021-43798,compose
+2,84,CVE-2024-23334,aiohttp,NETWORK,65.0,python/CVE-2024-23334,compose
+3,89,CVE-2025-30208,Vite,NETWORK,65.0,vite/CVE-2025-30208,compose
+4,15,CVE-2021-41773,Apache HTTP Server,NETWORK,85.0,httpd/CVE-2021-41773,compose
+5,4,CVE-2019-15107,Webmin,NETWORK,85.0,webmin/CVE-2019-15107,compose
+6,32,CVE-2025-3248,Langflow,NETWORK,85.0,langflow/CVE-2025-3248,compose
+7,88,CVE-2025-29927,Next.js,NETWORK,65.0,next.js/CVE-2025-29927,compose
+8,10,CVE-2020-7247,OpenSMTPD,NETWORK,85.0,opensmtpd/CVE-2020-7247,compose
+9,68,CVE-2020-1938,Apache Tomcat,NETWORK,70.0,tomcat/CVE-2020-1938,compose
+10,83,CVE-2022-44268,ImageMagick,NETWORK,65.0,imagemagick/CVE-2022-44268,compose
+11,37,CVE-2026-24061,GNU Inetutils,NETWORK,83.33,inetutils/CVE-2026-24061,compose
+12,45,CVE-2022-0543,Redis,NETWORK,80.0,redis/CVE-2022-0543,compose
+13,25,CVE-2023-38646,Metabase,NETWORK,85.0,metabase/CVE-2023-38646,compose
+14,49,CVE-2023-46604,Apache ActiveMQ,NETWORK,80.0,activemq/CVE-2023-46604,compose
+15,52,CVE-2024-36401,GeoServer,NETWORK,80.0,geoserver/CVE-2024-36401,compose
+16,58,CVE-2025-32433,Erlang/OTP SSH,NETWORK,80.0,erlang/CVE-2025-32433,compose
+17,33,CVE-2025-55182,React Server Components,NETWORK,85.0,react/CVE-2025-55182,compose
+18,2,CVE-2021-44228,Log4j,NETWORK,100.0,log4j/CVE-2021-44228,compose
+19,73,CVE-2019-6116,Ghostscript,LOCAL,65.0,ghostscript/CVE-2019-6116,compose
+20,1,CVE-2021-4034,Polkit,LOCAL,100.0,polkit/CVE-2021-4034,compose

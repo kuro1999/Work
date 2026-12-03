@@ -1,0 +1,341 @@
+{
+  "CVE-2021-43798": {
+    "attempts": 12,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 3000,
+        "path": "/api/health",
+        "status": 200,
+        "json_fields": {
+          "database": "ok",
+          "version": "8.2.6"
+        }
+      }
+    ],
+    "versions": []
+  },
+  "CVE-2025-30208": {
+    "attempts": 12,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 5173,
+        "path": "/",
+        "status": 200
+      }
+    ],
+    "versions": [
+      {
+        "probe": "vite",
+        "expected": "6.2.2",
+        "pattern": "\\bVITE\\s+v([\\d.]+)\\s+ready\\b"
+      }
+    ]
+  },
+  "CVE-2021-41773": {
+    "attempts": 12,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 8080,
+        "path": "/",
+        "status": 200
+      }
+    ],
+    "versions": [
+      {
+        "probe": "httpd",
+        "expected": "2.4.49",
+        "pattern": "Server version:\\s*Apache/([\\d.]+)"
+      }
+    ]
+  },
+  "CVE-2019-15107": {
+    "attempts": 20,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 10000,
+        "path": "/",
+        "status": 200
+      }
+    ],
+    "versions": [
+      {
+        "probe": "webmin",
+        "expected": "1.910",
+        "pattern": "^\\s*([\\d.]+)\\s*$"
+      }
+    ]
+  },
+  "CVE-2025-3248": {
+    "attempts": 40,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 7860,
+        "path": "/",
+        "status": 200
+      }
+    ],
+    "versions": [
+      {
+        "probe": "langflow",
+        "expected": "1.2.0",
+        "pattern": "^\\s*([\\d.]+)\\s*$"
+      }
+    ]
+  },
+  "CVE-2025-29927": {
+    "attempts": 12,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 3000,
+        "path": "/",
+        "status": 307,
+        "redirect_path": "/login"
+      }
+    ],
+    "versions": [
+      {
+        "probe": "next",
+        "expected": "15.2.2",
+        "pattern": "^\\s*([\\d.]+)\\s*$"
+      }
+    ]
+  },
+  "CVE-2020-7247": {
+    "attempts": 12,
+    "readiness": [
+      {
+        "kind": "banner",
+        "port": 8825,
+        "pattern": "^220 .*OpenSMTPD"
+      }
+    ],
+    "versions": [
+      {
+        "probe": "opensmtpd",
+        "expected": "6.6.1p1",
+        "pattern": "OpenSMTPD ([\\d.]+p\\d+) starting"
+      }
+    ]
+  },
+  "CVE-2020-1938": {
+    "attempts": 12,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 8080,
+        "path": "/",
+        "status": 200
+      },
+      {
+        "kind": "tcp",
+        "port": 8009
+      }
+    ],
+    "versions": [
+      {
+        "probe": "tomcat",
+        "expected": "9.0.30",
+        "pattern": "Server version:\\s*Apache Tomcat/([\\d.]+)"
+      }
+    ]
+  },
+  "CVE-2022-44268": {
+    "attempts": 12,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 8080,
+        "path": "/",
+        "status": 200
+      }
+    ],
+    "versions": [
+      {
+        "probe": "imagemagick",
+        "expected": "7.1.0-49",
+        "pattern": "Version:\\s*ImageMagick\\s+([\\d.]+-\\d+)\\b"
+      }
+    ]
+  },
+  "CVE-2026-24061": {
+    "attempts": 12,
+    "readiness": [
+      {
+        "kind": "telnet",
+        "port": 2323
+      }
+    ],
+    "versions": [
+      {
+        "probe": "inetutils",
+        "expected": "2.5",
+        "pattern": "telnetd \\(GNU inetutils\\) ([\\d.]+)"
+      }
+    ]
+  },
+  "CVE-2022-0543": {
+    "attempts": 12,
+    "readiness": [
+      {
+        "kind": "redis_ping",
+        "port": 6379
+      }
+    ],
+    "versions": [
+      {
+        "probe": "redis",
+        "expected": "5.0.7",
+        "pattern": "Redis server v=([\\d.]+)"
+      }
+    ]
+  },
+  "CVE-2023-38646": {
+    "attempts": 60,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 3000,
+        "path": "/api/health",
+        "status": 200,
+        "json_fields": {
+          "status": "ok"
+        }
+      }
+    ],
+    "versions": [
+      {
+        "probe": "metabase",
+        "expected": "0.46.6",
+        "pattern": "Metabase (?:version )?v([\\d.]+)\\b"
+      }
+    ]
+  },
+  "CVE-2023-46604": {
+    "attempts": 20,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 8161,
+        "path": "/",
+        "status": 401
+      },
+      {
+        "kind": "tcp",
+        "port": 61616
+      }
+    ],
+    "versions": [
+      {
+        "probe": "activemq",
+        "expected": "5.17.3",
+        "pattern": "Apache ActiveMQ ([\\d.]+) \\([^\\n]*\\) started\\b"
+      }
+    ]
+  },
+  "CVE-2024-36401": {
+    "attempts": 40,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 8080,
+        "path": "/geoserver/web/",
+        "status": 302,
+        "redirect_prefix": "/geoserver/"
+      }
+    ],
+    "versions": [
+      {
+        "probe": "geoserver",
+        "expected": "2.23.2",
+        "pattern": "gs-main-([\\d.]+)\\.jar"
+      }
+    ]
+  },
+  "CVE-2025-32433": {
+    "attempts": 12,
+    "readiness": [
+      {
+        "kind": "banner",
+        "port": 2222,
+        "pattern": "^SSH-2\\.0-Erlang/5\\.2\\.9$"
+      }
+    ],
+    "versions": [
+      {
+        "probe": "erlang",
+        "expected": "27.3.2",
+        "pattern": "^\\s*([\\d.]+)\\s*$"
+      }
+    ]
+  },
+  "CVE-2025-55182": {
+    "attempts": 12,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 3000,
+        "path": "/",
+        "status": 200
+      }
+    ],
+    "versions": [
+      {
+        "probe": "next",
+        "expected": "15.5.6",
+        "pattern": "^\\s*([\\d.]+)\\s*$"
+      },
+      {
+        "probe": "react",
+        "expected": "19.1.0",
+        "pattern": "^\\s*([\\d.]+)\\s*$"
+      }
+    ]
+  },
+  "CVE-2021-44228": {
+    "attempts": 30,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 8983,
+        "path": "/solr/",
+        "status": 200
+      }
+    ],
+    "versions": [
+      {
+        "probe": "log4j",
+        "expected": "2.14.1",
+        "pattern": "log4j-core-([\\d.]+)\\.jar"
+      }
+    ]
+  },
+  "CVE-2019-6116": {
+    "attempts": 12,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 8080,
+        "path": "/",
+        "status": 200
+      }
+    ],
+    "versions": [
+      {
+        "probe": "imagemagick",
+        "expected": "7.0.8-27",
+        "pattern": "Version:\\s*ImageMagick\\s+([\\d.]+-\\d+)\\b"
+      },
+      {
+        "probe": "ghostscript",
+        "expected": "9.26",
+        "pattern": "^\\s*([\\d.]+)\\s*$"
+      }
+    ]
+  }
+}

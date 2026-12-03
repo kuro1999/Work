@@ -11,10 +11,14 @@ import uuid
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from launcher_support import LabError, ensure_image, reviewed_builds, build_image, check_health, reviewed_mount, reviewed_runtime_options
+from launcher_support import LabError, ensure_image, reviewed_builds, build_image, reviewed_mount, reviewed_runtime_options
+
+from health_checks import check_health, validate_profiles, validate_bindings
 
 HERE = Path(__file__).resolve().parent
 CONFIG = json.loads((HERE / "lab_config.json").read_text())
+PROFILES = json.loads((HERE / "health_profiles.json").read_text())
+BLOCKS = CONFIG.get("blocked_cases", {})
 HOME = Path(os.environ.get("CVE2PATCH_LAB_HOME", str(Path.home() / "CVE2Patch-lab"))).expanduser().resolve()
 REPO = HOME / "vulhub"
 
@@ -36,7 +40,12 @@ def run(*args, capture=False, check=True, timeout=None, merge_stderr=False, clos
 
 def cases():
     with (HERE / "development_set.csv").open(newline="") as f:
-        return {r["cve_id"]: r for r in csv.DictReader(f)}
+        entries = list(csv.DictReader(f))
+        rows = {r["cve_id"]: r for r in entries}
+    if len(rows) != len(entries):
+        raise LabError("Duplicate CVE in development set.")
+    validate_profiles(rows, PROFILES, BLOCKS)
+    return rows
 
 
 def write_json(path, value):
@@ -210,6 +219,10 @@ def start(row):
     was_running = False
     data = {"health": {"state": "not_run"}, "image_identities": identities}
     try:
+        block = BLOCKS.get(row["cve_id"])
+        if block:
+            data["documented_block"] = block
+            raise LabError(block["reason"], block["state"])
         src = source(row)
         preflight()
         data.update(metadata())
@@ -218,6 +231,11 @@ def start(row):
         was_running = project(row) in active
         if any(p.startswith("cve2patch-") and p != project(row) for p in active):
             raise LabError("Stop the other managed CVE before starting this one.")
+        if was_running:
+            raise LabError("This project is already running; stop it before testing a new start.")
+        existing = run("sudo", "docker", "ps", "-a", "--filter",
+                       f"label=com.docker.compose.project={project(row)}", "--format", "{{.ID}}", capture=True)
+        data["clean_start"] = not existing.strip()
         stage = "compose_config"
         config = json.loads(compose(row, src, "config", "--format", "json", capture=True))
         if config.get("name") != project(row) or not config.get("services"):
@@ -226,6 +244,8 @@ def start(row):
         mounts = []
         config = safe_config(config, row, src.parent, CONFIG.get("reviewed_mounts", {}), mounts)
         data["reviewed_mounts"] = mounts
+        profile = PROFILES[row["cve_id"]]
+        validate_bindings(profile, config)
         # Compare with v1 prior to adding the native-platform and no-pull settings.
         legacy = json.loads(json.dumps(config)) if not plans else None
         stage = "image_prepare"
@@ -250,11 +270,18 @@ def start(row):
         compose(row, path, "up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "90")
         compose(row, path, "ps", "-a")
         stage = "health"
-        data["health"] = check_health(row, lambda *args, **kwargs: compose(row, path, *args, **kwargs))
+        data["health_profile_sha256"] = hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
+        data["health"] = check_health(profile, lambda *args, **kwargs: compose(row, path, *args, **kwargs))
         state = {"ok": "application_health_ok", "failed": "application_health_failed",
                  "not_configured": "containers_started_application_check_pending"}[data["health"]["state"]]
         if state == "application_health_failed":
             raise LabError("Application health check failed.", state)
+        # A service might exit after Compose initially reports running.
+        running = compose(row, path, "ps", "--status", "running", "--services",
+                          capture=True, timeout=15, noninteractive=True).splitlines()
+        data["running_services_after_health"] = running
+        if set(running) != set(config["services"]):
+            raise LabError("A service is not running after application checks.", "application_health_failed")
         data.update(state=state, stage="complete")
     except (LabError, ValueError, OSError, KeyboardInterrupt) as exc:
         state = getattr(exc, "state", "interrupted" if isinstance(exc, KeyboardInterrupt) else "command_failed")
@@ -283,20 +310,45 @@ def start(row):
     print(f"Result: {data['state']}\nEvidence: {results(row)}")
 
 
+def clean_success_count(directory, latest):
+    """Count only independently recreated projects with the latest successful fingerprint."""
+    if latest.get("state") != "application_health_ok":
+        return 0
+    fields = ("compose_sha256", "health_profile_sha256", "vulhub_commit", "kernel")
+    if not all(latest.get(k) for k in fields) or not latest.get("image_identities"):
+        return 0
+    count = 0
+    for path in (directory / "history").glob("*.json"):
+        event = json.loads(path.read_text())
+        if (event.get("state") == "application_health_ok" and event.get("clean_start") is True
+                and all(event.get(k) == latest.get(k) for k in fields)
+                and event.get("image_identities") == latest.get("image_identities")):
+            count += 1
+    return count
+
+
 def summary(table):
     counts = Counter()
+    verified_twice = 0
     for row in table.values():
-        path = results(row) / "run.json"
-        if path.exists():
-            data = json.loads(path.read_text())
-            state = data.get("state", "unknown")
-        else:
-            state = "manual_review" if row["mode"] == "manual_review" else "not_tested"
+        directory = results(row)
+        path = directory / "run.json"
+        latest = json.loads(path.read_text()) if path.exists() else {}
+        block = BLOCKS.get(row["cve_id"])
+        state = block["state"] if block else latest.get("state", "not_tested")
+        repeats = 0 if block else clean_success_count(directory, latest)
+        if not block and state == "application_health_ok" and not latest.get("health_profile_sha256"):
+            state = "legacy_application_health_ok"
         counts[state] += 1
-        print(f'{row["cve_id"]:<16} {row["product"]:<24} {state}')
-    print("\nLatest recorded attempt per CVE (not an exploit test or proof of a second clean start):")
+        verified_twice += repeats >= 2
+        print(f'{row["cve_id"]:<16} {row["product"]:<24} {state:<45} clean={repeats}')
+        if block:
+            print(f"  Documented block: {block['reason']} (last recorded run: {latest.get('state', 'none')})")
+    print("\nLatest states (configured blocks distinguished from measured runs):")
     for state, count in sorted(counts.items()):
         print(f"  {state}: {count}")
+    print(f"  Matching clean successes >= 2: {verified_twice}")
+    print("Environment checks only; no exploit or Falco detection validation.")
 
 
 def main():
@@ -314,7 +366,8 @@ def main():
         if args.cve:
             parser.error("list takes no CVE ID")
         for r in table.values():
-            print(f'{r["selection_order"]:>2}  {r["cve_id"]:<16} {r["product"]:<24} {r["attack_vector"]:<8} {r["mode"]}')
+            state = BLOCKS.get(r["cve_id"], {}).get("state", r["mode"])
+            print(f'{r["selection_order"]:>2}  {r["cve_id"]:<16} {r["product"]:<24} {r["attack_vector"]:<8} {state}')
         return
     if not args.cve or args.cve.upper() not in table:
         parser.error("Choose a CVE from the development set (use list).")
@@ -325,6 +378,8 @@ def main():
         path = results(row) / "compose.generated.json"
         # Failed preflight may have an audit record but no Compose file.
         if args.command == "status":
+            if row["cve_id"] in BLOCKS:
+                print(json.dumps(BLOCKS[row["cve_id"]], indent=2))
             if path.is_file():
                 compose(row, path, "ps", "-a")
             else:
