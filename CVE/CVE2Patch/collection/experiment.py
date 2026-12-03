@@ -4,7 +4,6 @@ import hashlib
 import subprocess
 from datetime import datetime
 import json
-import os
 import shutil
 import time
 from contextlib import contextmanager
@@ -22,6 +21,8 @@ def lab_config():
 
 
 def check_config():
+    if CONFIG.get("schema_version") != s.SCHEMA_VERSION or SCENARIOS.get("schema_version") != s.SCHEMA_VERSION:
+        raise CollectionError("Unexpected collection schema; replace all module files together.")
     limits = {
         "default_seconds": (15, 180), "minimum_seconds": (10, 180),
         "maximum_seconds": (15, 300), "startup_grace_seconds": (5, 60),
@@ -110,7 +111,7 @@ def begin(cve, initial_state):
         shutil.copyfile(compose, p / "compose.generated.json")
         s.write_json(p / "collection_config.json", CONFIG)
         s.write_json(p / "metadata.json", {
-            "schema_version": 1, "cve_id": cve, "run_id": p.name,
+            "schema_version": s.SCHEMA_VERSION, "cve_id": cve, "run_id": p.name,
             "created_at_utc": s.utc(), "manifest_entry": row,
             "manifest_sha256": s.sha256(s.LAB / "development_set.csv"),
             "lab_run_source": str(s.HOME / "managed_results" / cve / "run.json"),
@@ -120,29 +121,29 @@ def begin(cve, initial_state):
             "environment": env, "containers": containers,
             "falco_configs_sha256": c.falco_fingerprint(),
             "initial_state_operator_note": initial_state,
-            "scenario": {**SCENARIOS["default"], **SCENARIOS.get("overrides", {}).get(cve, {})}
+            "scenario": SCENARIOS["default"]
         })
         (p / "evidence").mkdir(mode=0o700)
         s.write_json(p / "ground_truth.json", {
-            "schema_version": 1, "cve_id": cve, "run_id": p.name,
+            "schema_version": s.SCHEMA_VERSION, "cve_id": cve, "run_id": p.name,
             "reproduction_status": "not_tested",
             "expected_effect": None, "observed_effect": None,
             "verification_method": None, "evidence_files": [],
             "verified_manually": False,
-            "baseline_workload_description": None,
+            "observation_description": None,
             "state_control_notes": None
         })
         case_path = p.parent.parent
         obs = case_path / "observability.json"
         if not obs.exists():
-            s.write_json(obs, {"schema_version": 1, "cve_id": cve,
+            s.write_json(obs, {"schema_version": s.SCHEMA_VERSION, "cve_id": cve,
                                "observability_status": "not_assessed",
                                "supporting_run_ids": [], "observation_points": [],
                                "candidate_falco_fields": [], "validated_falco_fields": [],
-                               "baseline_overlap": None, "limitations": []})
+                               "limitations": []})
         if not (case_path / "analysis.md").exists():
             (case_path / "analysis.md").write_text(
-                f"# {cve}\n\n## Vulnerability and expected effect\n\n## Evidence and comparison with baseline\n\n"
+                f"# {cve}\n\n## Vulnerability and expected effect\n\n## Evidence and observed system events\n\n"
                 "## Falco observation points and limits\n\n## Conclusions\n", encoding="utf-8")
         s.event(p, "run_created")
     return p
@@ -150,6 +151,8 @@ def begin(cve, initial_state):
 
 def check_run(p):
     meta = s.read_json(p / "metadata.json")
+    if meta.get("schema_version") != s.SCHEMA_VERSION:
+        raise CollectionError("This run belongs to an older collection schema; preserve it and create a new run.")
     if (p / "quality.json").exists():
         raise CollectionError("Run already finalized; create a new run.")
     if s.sha256(p / "lab_run.json") != meta["lab_run_snapshot_sha256"]:
@@ -163,21 +166,23 @@ def check_run(p):
     return meta
 
 
-def phase_marks(d, window):
+def action_markers_status(d, window):
     path = d / "actions.jsonl"
     if not path.exists():
-        return False
+        return "not_recorded"
     try:
         marks = [json.loads(line) for line in path.read_text().splitlines()]
-        return (len(marks) == 2 and [m["label"] for m in marks] == ["action_start", "action_end"]
-                and window["ready_ns"] <= marks[0]["timestamp_ns"] < marks[1]["timestamp_ns"] <= window["end_ns"])
+        valid = (len(marks) == 2 and [m["label"] for m in marks] == ["action_start", "action_end"]
+                 and window["ready_ns"] <= marks[0]["timestamp_ns"] < marks[1]["timestamp_ns"] <= window["end_ns"])
+        return "valid" if valid else "invalid"
     except (ValueError, KeyError, TypeError):
-        return False
+        return "invalid"
 
 
-def mark(cve, run_id, phase, label):
+def mark(cve, run_id, label):
     p = s.run_dir(cve, run_id)
-    d = p / phase
+    check_run(p)
+    d = p / s.OBSERVATION_DIR
     w = s.read_json(d / "window.json")
     if w.get("state") != "ready":
         raise CollectionError("Capture is not in its ready window.")
@@ -186,7 +191,7 @@ def mark(cve, run_id, phase, label):
     print(f"Marker {label}: {s.utc()}")
 
 
-def capture(p, phase, seconds):
+def capture(p, seconds):
     with lock():
         meta = check_run(p)
         if not CONFIG["minimum_seconds"] <= seconds <= CONFIG["maximum_seconds"]:
@@ -198,32 +203,25 @@ def capture(p, phase, seconds):
         env = versions()
         if env != meta["environment"] or c.falco_fingerprint() != meta["falco_configs_sha256"]:
             raise CollectionError("Collector environment, Falco invocation or configuration changed; start new run.")
-        for previous in s.PHASES[:s.PHASES.index(phase)]:
-            previous_quality = p / previous / "phase_result.json"
-            if not previous_quality.exists() or not s.read_json(previous_quality).get("acquired"):
-                raise CollectionError(f"Complete {previous} phase first; failed runs are preserved.")
         ensure_disk(p, len(containers))
-        d = p / phase
+        d = p / s.OBSERVATION_DIR
         try:
             d.mkdir(mode=0o700)
         except FileExistsError as exc:
-            raise CollectionError("Phase already attempted; do not overwrite. Create a new run.") from exc
-        window = {"phase": phase, "requested_seconds": seconds, "start_ns": time.time_ns(),
+            raise CollectionError("Observation already attempted; do not overwrite. Create a new run.") from exc
+        window = {"kind": "observation", "requested_seconds": seconds, "start_ns": time.time_ns(),
                   "start_utc": s.utc(), "state": "starting", "ready_ns": None}
         s.write_json(d / "window.json", window)
-        s.event(p, "phase_started", phase=phase)
-        result = {"phase": phase, "acquired": False, "errors": [], "warnings": []}
+        s.event(p, "capture_started")
+        result = {"kind": "observation", "acquired": False, "errors": [], "warnings": []}
 
         def ready():
             window.update(state="ready", ready_ns=time.time_ns(), ready_utc=s.utc())
             s.write_json(d / "window.json", window)
-            s.event(p, "capture_file_open", phase=phase)
-            if phase == "idle":
-                print("CAPTURE OPEN: leave application idle.", flush=True)
-            else:
-                print("CAPTURE OPEN: mark action_start, perform your manual scenario, mark action_end.", flush=True)
+            s.event(p, "capture_file_open")
+            print("CAPTURE OPEN: observe the target; mark action_start/action_end if performing manual interaction.", flush=True)
 
-        print(f"Starting {phase}: {seconds}s requested. Wait for CAPTURE OPEN.", flush=True)
+        print(f"Starting observation: {seconds}s requested. Wait for CAPTURE OPEN.", flush=True)
         try:
             result["trace"] = c.trace_capture(d, seconds, CONFIG, ready)
         except (CollectionError, OSError, KeyboardInterrupt, TimeoutError, subprocess.TimeoutExpired) as exc:
@@ -231,7 +229,7 @@ def capture(p, phase, seconds):
         finally:
             window.update(end_ns=time.time_ns(), end_utc=s.utc(), state="closed")
             s.write_json(d / "window.json", window)
-            s.event(p, "phase_closed", phase=phase)
+            s.event(p, "capture_closed")
         # Extract the exact same time interval even when trace acquisition failed.
         for key, collect in (
             ("falco", lambda: c.journal(d, lab_config()["falco_service"], window["start_ns"], window["end_ns"], CONFIG)),
@@ -259,13 +257,13 @@ def capture(p, phase, seconds):
         except (CollectionError, OSError) as exc:
             result["warnings"].append(f"Falco post-check failed: {exc}")
             result["falco_stable"] = False
-        result["action_markers_valid"] = phase == "idle" or phase_marks(d, window)
-        if not result["action_markers_valid"]:
-            result["errors"].append("Missing or invalid in-window action markers.")
+        result["action_markers_status"] = action_markers_status(d, window)
+        if result["action_markers_status"] == "invalid":
+            result["warnings"].append("Action marker sequence is invalid; cannot establish a manual action interval.")
+        elif result["action_markers_status"] == "not_recorded":
+            result["warnings"].append("No manual action interval recorded.")
         if window["end_ns"] <= window["start_ns"]:
             result["errors"].append("Wall clock moved backwards.")
-        if not result.get("target_stable") and phase != "vulnerability":
-            result["errors"].append("Baseline target did not remain stable.")
         if not result["falco_stable"]:
             result["errors"].append("Falco restarted or changed configuration during capture.")
         result["warnings"].append("Capture completeness/drop count is not established automatically.")
@@ -284,8 +282,8 @@ def capture(p, phase, seconds):
                                   and result.get("falco", {}).get("ok")
                                   and result.get("decode", {}).get("ok")
                                   and logs and all(x.get("ok") for x in logs.values()))
-        s.write_json(d / "phase_result.json", result)
-        s.event(p, "phase_result", phase=phase, acquired=result["acquired"])
+        s.write_json(d / "capture_result.json", result)
+        s.event(p, "capture_result", acquired=result["acquired"])
         print(json.dumps(result, indent=2))
         return result["acquired"]
 
@@ -321,24 +319,27 @@ def finish(p):
     with lock():
         meta = check_run(p)
         gt = ground_truth(p)
-        phases = {}
-        for phase in s.PHASES:
-            path = p / phase / "phase_result.json"
-            phases[phase] = s.read_json(path) if path.exists() else {"acquired": False, "state": "missing_or_interrupted"}
-        acquired = all(x.get("acquired") for x in phases.values())
+        path = p / s.OBSERVATION_DIR / "capture_result.json"
+        capture_result = s.read_json(path) if path.exists() else {"acquired": False, "state": "missing_or_interrupted"}
+        acquired = bool(capture_result.get("acquired"))
         annotations = all(isinstance(gt.get(k), str) and gt[k].strip()
-                          for k in ("baseline_workload_description", "state_control_notes"))
+                          for k in ("observation_description", "state_control_notes"))
+        observation_review = bool(acquired and annotations)
+        reproduction_review = bool(observation_review
+                                   and capture_result.get("action_markers_status") == "valid"
+                                   and gt["reproduction_status"] in ("confirmed", "not_confirmed"))
         status = "acquired_pending_review" if acquired else "incomplete"
         s.event(p, "run_finalized", capture_status=status)
-        quality = {"schema_version": 1, "cve_id": meta["cve_id"], "run_id": p.name,
+        quality = {"schema_version": s.SCHEMA_VERSION, "cve_id": meta["cve_id"], "run_id": p.name,
                    "finished_at_utc": s.utc(), "capture_status": status,
                    "reproduction_status": gt["reproduction_status"],
                    "manual_annotations_complete": annotations,
-                   "eligible_for_review": bool(acquired and annotations and gt["reproduction_status"] in ("confirmed", "not_confirmed")),
+                   "eligible_for_observation_review": observation_review,
+                   "eligible_for_reproduction_review": reproduction_review,
                    "observability_status": "not_assessed",
-                   "phase_results": phases,
+                   "capture_result": capture_result,
                    "files": s.files_manifest(p),
-                   "note": "Acquisition success is not scientific validity; inspect drop diagnostics, ground truth and baseline before accepting."}
+                   "note": "Acquisition success is not scientific validity; inspect the diagnostics, observed events, and any independent ground truth before accepting."}
         s.write_json(p / "quality.json", quality)
         return quality
 

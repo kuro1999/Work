@@ -1,14 +1,22 @@
-# CVE2Patch — Collection 0.1
+# CVE2Patch — Collection 0.2
 
 Modulo indipendente da `lab/` 1.4 per raccogliere tracce sperimentali, in
-accordo con tesi7 e con lo Study Plan del 5 novembre 2026.
+fase esplorativa descritta in tesi7. Lo Study Plan del 5 novembre 2026
+resta il riferimento per la futura valutazione, che non è inclusa qui.
 Automatizza l'acquisizione, **non** la riproduzione delle vulnerabilità,
-la verifica dell'effetto o l'interpretazione delle tracce.
+la verifica dell'effetto o l'interpretazione delle tracce. Non misura
+falsi positivi o la qualità complessiva della detection.
 
 ## 1. Installazione e requisiti
 
 Estrarre `collection/` accanto a `lab/` nella radice di CVE2Patch.
 Non sostituire né modificare i file del laboratorio.
+Sostituire tutti i sette file della precedente versione di collection/
+insieme. Lo schema 2 crea nuovi run con una sola finestra di osservazione.
+I risultati storici non vengono cancellati o convertiti: i run aperti
+con lo schema precedente richiedono un nuovo init; i run già chiusi
+restano verificabili e presenti nel riepilogo. Eventuali schede CVE già
+esistenti non vengono sovrascritte.
 
 Usare esclusivamente la VM Linux x86_64 dedicata, con rete esterna scollegata
 durante gli esperimenti, senza rete bridged, forwarding, cartelle condivise
@@ -45,83 +53,95 @@ strettamente necessari usano sudo -n.
 
 ## 2. Un esperimento
 
-Esempio basato sulla prima CVE del development set. I comandi qui sotto
-gestiscono esclusivamente avvio del lab già esistente e telemetria;
-non contengono PoC o comandi di exploit.
+Ogni run acquisisce una sola finestra di osservazione. Il protocollo
+permette sia di studiare i sensori candidati sia di documentare, quando
+disponibile, una riproduzione manuale revisionata in laboratorio. Non
+esegue PoC, richieste di test o comandi di exploit.
 
 ### Terminale A: ambiente e acquisizione
+
+Dalla radice del progetto nella VM:
 
 ```bash
 sudo -v
 CVE=CVE-2021-43798
+python3 lab/lab.py status "$CVE"
+# Solo se l'ambiente non è già avviato:
 python3 lab/lab.py start "$CVE"
 python3 collection/collect.py init "$CVE" \
   --initial-state "Descrivere lo stato iniziale effettivamente verificato" \
   --isolated-lab
 ```
 
-Copiare l'identificativo RUN_ID stampato dal comando nella variabile
-`RUN_ID` in entrambi i terminali. Usare l'ID reale, non la parola RUN_ID.
+Copiare l'identificativo RUN_ID stampato da init nella variabile RUN_ID.
+Usare il valore reale; PATH indica dove verranno salvati i dati.
 
 ```bash
 RUN_ID='ID_STAMPATO_DA_INIT'
-python3 collection/collect.py capture "$CVE" "$RUN_ID" idle --seconds 60 --isolated-lab
-python3 collection/collect.py capture "$CVE" "$RUN_ID" benign --seconds 60 --isolated-lab
+python3 collection/collect.py capture "$CVE" "$RUN_ID" --seconds 60 --isolated-lab
 ```
 
-Attendere CAPTURE OPEN; per la baseline idle non svolgere attività
-deliberata, per quella benign usare l'altro terminale. Le finestre hanno
-durata limitata; il messaggio indica che il file di cattura ha iniziato a
-ricevere dati, non garantisce di avere esattamente tutti i secondi restanti.
-Se l'azione o i marcatori non rientrano nella finestra, il risultato è
-incompleto. Usare una durata più ampia nella successiva ripetizione.
+Attendere CAPTURE OPEN. L'acquisizione si ferma automaticamente e
+conserva tutte le tracce disponibili. Il messaggio indica l'apertura del
+file di cattura, non garantisce esattamente tutti i secondi restanti.
+Il collector osserva tutta la VM, compresi Docker e i comandi operatore.
 
-### Terminale B: marcatori della baseline benigna
+### Terminale B: marcatori temporali (se si svolge un'azione manuale)
 
 ```bash
 CVE=CVE-2021-43798
 RUN_ID='ID_STAMPATO_DA_INIT'
-python3 collection/collect.py mark "$CVE" "$RUN_ID" benign action_start
-# Svolgere manualmente il normale workload precedentemente definito.
-python3 collection/collect.py mark "$CVE" "$RUN_ID" benign action_end
+python3 collection/collect.py mark "$CVE" "$RUN_ID" action_start
+# Svolgere l'osservazione o il test manuale già autorizzato nel laboratorio.
+python3 collection/collect.py mark "$CVE" "$RUN_ID" action_end
 ```
 
-Attendere che l'acquisizione e la decodifica offline siano concluse.
-Verificare che il workload benigno non abbia alterato le precondizioni;
-se serve una ricreazione o un reset, non cancellare volumi indiscriminatamente.
-Documentare lo stato e avviare una nuova prova se i container cambiano.
+I marcatori sono facoltativi per la sola raccolta; per associare una
+riproduzione dichiarata alla traccia occorrono entrambi, in ordine e
+all'interno della finestra. Non sono l'istante esatto del bug.
+Gli health check precedono l'acquisizione; non eseguirli durante la finestra.
 
-### Terminale A: finestra di riproduzione manuale
+### Compilazione manuale prima della chiusura del run
 
-```bash
-python3 collection/collect.py capture "$CVE" "$RUN_ID" vulnerability --seconds 90 --isolated-lab
+Aprire ground_truth.json nel percorso stampato da init.
+
+- observation_description: che cosa è stato osservato e in quale contesto.
+- state_control_notes: stato iniziale, eventuali cambiamenti e limiti.
+- reproduction_status: not_tested / confirmed / not_confirmed / inconclusive.
+- expected_effect, observed_effect, verification_method: compilare secondo
+  le evidenze reali quando è stata tentata una riproduzione.
+- verified_manually ed evidence_files: per confirmed/not_confirmed occorrono
+  verifica manuale e file di evidenza indipendenti non vuoti in evidence/,
+  con percorsi relativi (es. evidence/verification.txt).
+
+Se non è stato effettuato un test della vulnerabilità, mantenere
+reproduction_status = not_tested, verified_manually = false e non inventare
+evidenze. L'osservazione dei sensori non dimostra l'effetto della CVE.
+Un alert Falco da solo non costituisce ground truth indipendente.
+
+Esempio per una raccolta esclusivamente osservativa (i campi cve_id e
+run_id già generati devono restare invariati):
+
+```json
+{
+  "observation_description": "Descrivere gli eventi realmente osservati.",
+  "state_control_notes": "Descrivere lo stato verificato e le eventuali modifiche.",
+  "reproduction_status": "not_tested",
+  "expected_effect": null,
+  "observed_effect": null,
+  "verification_method": null,
+  "evidence_files": [],
+  "verified_manually": false
+}
 ```
 
-### Terminale B: marcatori e osservazione
+Questo è un estratto esplicativo: aggiornare i campi nel JSON già
+generato, non sostituire tutto il file.
 
-```bash
-python3 collection/collect.py mark "$CVE" "$RUN_ID" vulnerability action_start
-# Svolgere il test manuale già revisionato e autorizzato nel laboratorio.
-python3 collection/collect.py mark "$CVE" "$RUN_ID" vulnerability action_end
-```
+### Chiusura e riepilogo
 
-Non eseguire azioni dopo la chiusura della finestra. I marcatori indicano
-i confini dichiarati dall'operatore, non sono l'istante esatto del bug.
-Gli health check vengono eseguiti prima della raccolta, non durante.
-Il collector osserva tutta la VM, compresi Docker e i comandi operatore.
-
-### Ground truth, chiusura e riepilogo
-
-Aprire `ground_truth.json` nel percorso stampato da init; inserire
-expected_effect, observed_effect, verification_method, descrizione del
-workload benigno, note sul controllo dello stato, stato della riproduzione.
-Copiare evidenze indipendenti in `evidence/` e indicarne i percorsi
-relativi, ad esempio `evidence/verification.txt`. Non usare soltanto un
-alert Falco come prova dell'effetto. La conferma richiede verifica manuale
-e file non vuoti; il software non verifica il significato delle evidenze.
-
-Stati: not_tested / confirmed / not_confirmed / inconclusive.
-Non inventare una conferma se il risultato non è chiaro.
+Attendere che l'acquisizione e la decodifica offline siano concluse;
+esaminare i diagnostici prima di finalizzare.
 
 ```bash
 python3 collection/collect.py finish "$CVE" "$RUN_ID"
@@ -130,15 +150,31 @@ python3 collection/collect.py summary
 python3 lab/lab.py stop "$CVE"
 ```
 
-finish archivia il risultato e gli hash. Può finalizzare anche le prove
-incomplete per documentarne il fallimento. Dopo finish i dati del run
-non vanno modificati; verify confronta i file con gli hash registrati
-(integrità accidentale, non firma crittografica). Per ripetere una prova
-usare un nuovo init, dopo avere ripristinato e verificato lo stato iniziale.
-Il launcher 1.4 non elimina i volumi: start/stop da soli non sono un reset
-completo. Le fasi idle, benign, vulnerability sono separate e in ordine.
-Non sovrascrivere una fase fallita. Prima di chiudere una prova esaminare
-anche i log del collector. Non eseguire più acquisizioni contemporaneamente.
+finish archivia il risultato e gli hash; consente anche prove incomplete
+per documentarne il fallimento. Dopo finish i dati del run non vanno
+modificati; verify controlla l'integrità accidentale, non una firma
+crittografica. Per nuove ripetizioni usare un nuovo init dopo aver
+verificato lo stato iniziale. Il launcher 1.4 non elimina i volumi:
+start/stop da soli non costituiscono un reset completo. Non sovrascrivere
+una cattura fallita. Non eseguire più acquisizioni contemporaneamente.
+
+### Analisi manuale dei sensori
+
+Aggiornare analysis.md e observability.json a livello CVE dopo aver
+esaminato le tracce. Per ciascun punto di osservazione documentare:
+
+1. Meccanismo e comportamento di sistema atteso dalla documentazione.
+2. Tipi di evento e campi Falco candidati, con motivazione.
+3. Evidenza concretamente presente nella traccia (run, evento, timestamp).
+4. Campi effettivamente osservati e relativa fonte.
+5. Limiti e incertezze: capacità teorica del sensore, presenza dell'evento
+   e detection della vulnerabilità sono risultati distinti.
+
+Confrontare i candidati con falco_inventory.json e sensor_matrix.csv;
+registrare eventuali campi non supportati o non osservati. Riportare
+supporting_run_ids per rendere l'analisi tracciabile. Senza riproduzione
+confermata, lasciare observability_status = not_assessed per la CVE,
+anche se alcuni punti di osservazione risultano effettivamente presenti.
 
 ## 3. File del modulo
 
@@ -149,7 +185,7 @@ anche i log del collector. Non eseguire più acquisizioni contemporaneamente.
 | experiment.py | Correlazione con lab 1.4, finestre, marker, stati, ground truth e qualità |
 | storage.py | Percorsi privati, metadati JSON, timeline, hash e indice CSV |
 | collection_config.json | Durate, timeout, limiti di spazio, snaplen |
-| scenarios.json | Protocollo comune ai 20 casi e tre suggerimenti benigni per il pilota |
+| scenarios.json | Protocollo unico di osservazione comune ai 20 casi |
 | README.md | Installazione, procedura, formati, criteri e limiti |
 
 ## 4. Collocazione dei risultati
@@ -177,8 +213,9 @@ experiments/
         timeline.jsonl
         ground_truth.json
         evidence/
-        idle/
+        observation/
           window.json
+          actions.jsonl             # solo se sono stati registrati marker
           events.scap
           events_index.tsv
           events_index.tsv.stderr
@@ -191,9 +228,7 @@ experiments/
             <container-id>.log
             <container-id>.log.stderr
           containers_after.json
-          phase_result.json
-        benign/                       # stessa struttura + actions.jsonl
-        vulnerability/                # stessa struttura + actions.jsonl
+          capture_result.json
         quality.json                  # prodotto da finish
 ```
 
@@ -228,7 +263,7 @@ provenienti da host esterni o log applicativi interni non esposti su
 stdout/stderr. I log interni pertinenti possono essere aggiunti
 manualmente in evidence/, con metodo di acquisizione documentato.
 
-Limiti predefiniti: 60 s per fase, min 15 / max 180 s, 512 MiB per file
+Limiti predefiniti: 60 s per acquisizione, min 15 / max 180 s, 512 MiB per file
 SCAP, 64 MiB per file log/indice, almeno 2 GiB di margine disco oltre al
 budget stimato. Il limite di dimensione usa prlimit e non ruota/sovrascrive
 le catture. Un limite raggiunto è un esito incompleto. La snaplen è 80 byte:
@@ -244,33 +279,37 @@ entro vincoli nel JSON; restano immutati per un run.
 - init richiede application_health_ok della versione 1.4, hash del
   profilo/Compose coerenti, corrispondenza delle immagini e servizi attivi.
   Il risultato di salute non dimostra vulnerabilità. La cattura verifica
-  identità container, versioni, boot e fingerprint Falco prima di ogni fase.
-- Il risultato acquired_pending_review significa che tutte le acquisizioni
-  e decodifiche richieste sono terminate e i marker risultano coerenti.
+  identità container, versioni, boot e fingerprint Falco prima della cattura.
+- Il risultato acquired_pending_review significa che l'acquisizione e
+  le decodifiche richieste sono terminate. I marker vengono classificati
+  separatamente come valid, not_recorded o invalid.
   Non significa completezza scientifica. I drop del collector rimangono
   unknown finché verificati; i log diagnostici vanno esaminati. I contatori
   del journal Falco sono soltanto indicazioni, non misure esaustive.
   Il monitoraggio concorrente può influenzare la prestazione della VM.
-- eligible_for_review richiede inoltre annotazioni minime e ground truth
-  manuale confermata/non confermata; non è ammissibilità definitiva.
-- La configurazione Falco viene fingerprintata a inizio/fine fase; gli
+- eligible_for_observation_review richiede una cattura acquisita e le
+  due descrizioni manuali observation_description e state_control_notes.
+  eligible_for_reproduction_review richiede inoltre marker validi e
+  ground truth verificata manualmente (confirmed/not_confirmed). Questi
+  indicatori sono requisiti minimi per una revisione, non giudizi scientifici.
+- La configurazione Falco viene fingerprintata a inizio/fine cattura; gli
   hash non garantiscono che tutte le regole caricate da path esterni
   siano state censite. Documentare ruleset/caricamenti e metriche in VM.
 - I timestamp wall-clock e i timestamp degli eventi possono differire
   per startup, buffering e scheduling. Controllare primo/ultimo evento
-  e marker. Le fasi dello stesso run usano gli stessi container; la
-  comparabilità dello stato applicativo richiede verifica umana.
+  e marker. Eventuali modifiche dello stato dei container sono segnalate;
+  richiedono interpretazione umana e possono limitare le conclusioni.
 - Separare esito della riproduzione, acquisizione, osservabilità e
   detection. Non attribuire un'assenza di segnale a Falco quando la
   riproduzione o la qualità non sono provate.
-- Aggiornare manualmente analysis.md e observability.json confrontando
-  baseline, evidenze e falco_inventory.json / sensor_selector.csv.
-  L'osservabilità non viene classificata dal software. Valori consigliati:
-  not_assessed, observable, partially_observable, not_observable,
-  inconclusive, con motivazione e riferimenti a run finalizzati.
-- Ripetere inizialmente il protocollo su tre casi diversi (Grafana,
-  Next.js, Redis) e definire workload, durata e ripetizioni prima della
-  raccolta estesa. Non usare il development set come held-out finale.
+- Aggiornare manualmente analysis.md e observability.json utilizzando
+  le evidenze e falco_inventory.json / sensor_matrix.csv.
+  L'osservabilità della CVE non viene classificata dal software.
+  Valori consigliati: not_assessed, observable, partially_observable,
+  not_observable, inconclusive. Le conclusioni sulla CVE richiedono
+  riproduzione ed evidenze adeguate, con riferimenti a run finalizzati.
+- Partire da Grafana, verificare la raccolta e il metodo di annotazione,
+  poi estendere alle altre CVE. Non usare il development set come held-out finale.
 
 ## Fonti e stato della validazione
 

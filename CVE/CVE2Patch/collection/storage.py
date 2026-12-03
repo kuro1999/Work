@@ -13,7 +13,8 @@ HERE = Path(__file__).resolve().parent
 LAB = HERE.parent / "lab"
 HOME = Path(os.environ.get("CVE2PATCH_LAB_HOME", str(Path.home() / "CVE2Patch-lab"))).expanduser().resolve()
 ROOT = HOME / "experiments"
-PHASES = ("idle", "benign", "vulnerability")
+SCHEMA_VERSION = 2
+OBSERVATION_DIR = "observation"
 CVE_PATTERN = re.compile(r"CVE-\d{4}-\d{4,}")
 RUN_PATTERN = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{12}")
 

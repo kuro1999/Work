@@ -22,16 +22,14 @@ def parser():
     init.add_argument("cve", type=str.upper)
     init.add_argument("--initial-state", required=True, help="Record how initial state was established.")
     init.add_argument("--isolated-lab", action="store_true", required=True)
-    capture = sub.add_parser("capture", help="Collect one phase; never executes a scenario.")
+    capture = sub.add_parser("capture", help="Collect one observation window; never executes a scenario.")
     capture.add_argument("cve", type=str.upper)
     capture.add_argument("run_id")
-    capture.add_argument("phase", choices=s.PHASES)
     capture.add_argument("--seconds", type=int, default=e.CONFIG["default_seconds"])
     capture.add_argument("--isolated-lab", action="store_true", required=True)
     mark = sub.add_parser("mark", help="Mark manual action boundaries from another terminal.")
     mark.add_argument("cve", type=str.upper)
     mark.add_argument("run_id")
-    mark.add_argument("phase", choices=("benign", "vulnerability"))
     mark.add_argument("label", choices=("action_start", "action_end"))
     for name in ("finish", "verify"):
         command = sub.add_parser(name)
@@ -72,13 +70,13 @@ def main():
         print(f"RUN_ID={p.name}\nPATH={p}")
         return 0
     if args.command == "capture":
-        return 0 if e.capture(s.run_dir(args.cve, args.run_id), args.phase, args.seconds) else 1
+        return 0 if e.capture(s.run_dir(args.cve, args.run_id), args.seconds) else 1
     if args.command == "mark":
-        e.mark(args.cve, args.run_id, args.phase, args.label)
+        e.mark(args.cve, args.run_id, args.label)
         return 0
     if args.command == "finish":
         result = e.finish(s.run_dir(args.cve, args.run_id))
-        print(json.dumps({k: v for k, v in result.items() if k not in ("files", "phase_results")}, indent=2))
+        print(json.dumps({k: v for k, v in result.items() if k not in ("files", "capture_result")}, indent=2))
         return 0
     if args.command == "verify":
         ok = e.verify(s.run_dir(args.cve, args.run_id))

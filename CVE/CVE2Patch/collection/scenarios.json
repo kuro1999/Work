@@ -1,21 +1,10 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "default": {
-    "idle": "No intentional requests after health checks and stabilization.",
-    "benign": "Perform a documented normal, authorized application operation using synthetic data; record action markers.",
-    "vulnerability": "Perform the separately reviewed manual lab experiment; record action markers and independent verification evidence.",
-    "state_control": "Document initial state, any data changes during baseline, and restoration or justification before the vulnerability phase.",
-    "ground_truth": "Independent observable effect; never infer reproduction from Falco alerts."
-  },
-  "overrides": {
-    "CVE-2021-43798": {
-      "benign": "Use ordinary Grafana navigation or a permitted read of synthetic application data."
-    },
-    "CVE-2025-29927": {
-      "benign": "Use ordinary authorized navigation, documenting expected access decisions."
-    },
-    "CVE-2022-0543": {
-      "benign": "Use normal Redis operations on synthetic test data."
-    }
+    "observation": "Collect a single documented observation window on the verified target in the isolated lab.",
+    "action_markers": "If manual interaction is performed, record action_start and action_end within the window.",
+    "state_control": "Document the verified initial state, any changes during the observation, and restoration before a separate repetition if necessary.",
+    "ground_truth": "Use independent evidence of the effect only when reproduction is attempted; otherwise retain not_tested.",
+    "analysis": "Identify candidate observation points from the vulnerability mechanism and the collected system events; verify supported Falco capabilities and document uncertainties."
   }
 }

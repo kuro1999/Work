@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "default_seconds": 60,
   "minimum_seconds": 15,
   "maximum_seconds": 180,
