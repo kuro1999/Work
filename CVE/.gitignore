@@ -1,27 +1,32 @@
+# Ignora tutti i file per impostazione predefinita
+*
+!*/
+
+# File di configurazione Git
+!/.gitignore
+
+# Codice sorgente Python
+!*.py
+
+# Catalogo delle capacità di Falco
+!**/sensor_selector/falco_inventory.json
+
+# Output: conserva soltanto il dataset iniziale e il CSV finale
+**/output/**
+!**/output/**/
+!**/output/**/initial_pool.csv
+!**/output/**/sensor_matrix.csv
+
 # Dataset originali e intermedi
 **/data/
 
-# Output: conserva soltanto il pool iniziale e il riepilogo della run
-/CVE2Patch/output/*
-!/CVE2Patch/output/initial_pool.csv
-!/CVE2Patch/output/run_summary.json
-/output/*
-!/output/initial_pool.csv
-!/output/run_summary.json
+# Cache del Sensor Selector
+**/sensor_poc_cache/
+**/sensor_rule_cache/
+**/sensor_vulhub_cache/
 
 # Jupyter / Python / ambiente locale
-.ipynb_checkpoints/
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-.env
-.env.*
-*.part
-.DS_Store
-Thumbs.db
-
-
-# Output intermedi della selezione
-**/output/**/kernel_cves.csv
-**/output/**/selection_audit.csv
+**/.ipynb_checkpoints/
+**/__pycache__/
+**/.venv/
+**/venv/

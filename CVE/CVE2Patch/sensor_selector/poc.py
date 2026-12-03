@@ -1,10 +1,12 @@
-"""Analisi statica (mai esecuzione) di PoC GitHub/Vulhub.
+"""Acquisizione limitata e analisi statica di fonti gia' associate al pool.
 
-Cerca solo segnali molto espliciti di comando nel payload destinato al server.
-Esclude PoC che richiedono catene di due o piu' CVE distinte.
+GitHub, Metasploit e Exploit-DB: solo testo, mai esecuzione o ricerca
+indiscriminata. Le evidenze sono normalizzate indipendentemente dalla fonte.
 """
 from __future__ import annotations
 import ast
+import csv
+import io
 import hashlib
 import json
 import re
@@ -12,11 +14,19 @@ import warnings
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from .utils import (csv_items, POC_MAX_BYTES, safe_vulhub_readme_url,
-                    is_explicit_multi_cve_chain)
+from .utils import POC_MAX_BYTES, is_explicit_multi_cve_chain
+from .cache import EDB_INDEX_URL, EDB_RAW_ROOT
+from .evidence import cve_ids, source_claims
 
 
-POC_EXTENSIONS = {'.py', '.sh', '.js', '.php', '.rb', '.go', '.java', '.c', '.pl'}
+MAX_REPOSITORIES_PER_CVE = 2
+MAX_DIRECT_FILES_PER_CVE = 2
+MAX_SUBDIRS_PER_REPO = 1
+MAX_MSF_MODULES_PER_CVE = 2
+MAX_EDB_FILES_PER_CVE = 2
+MAX_GITHUB_API_PER_CVE = MAX_REPOSITORIES_PER_CVE * (1 + MAX_SUBDIRS_PER_REPO)
+
+POC_EXTENSIONS = {'.py', '.sh', '.js', '.php', '.rb', '.go', '.java', '.c', '.pl', '.txt', '.md'}
 
 
 POC_FILENAME = re.compile(r'(?:^|[^a-z])(?:poc|exploit|attack|exp|cve)[^/]*', re.I)
@@ -51,12 +61,12 @@ def parse_public_github_poc_url(url, cve_id):
         owner, repo = parts[:2]
         if owner in ('.', '..') or repo in ('.', '..'):
             return None
-        repo_identity = cve_id.lower() in (owner + '/' + repo).lower()
+        repo_identity = cve_id in cve_ids(owner + '/' + repo)
         if len(parts) >= 5 and parts[2] == 'blob':
             branch, rel = parts[3], '/'.join(parts[4:])
             if any(x in ('.','..','') for x in parts[4:]) or not re.fullmatch(r'[A-Za-z0-9_.-]+', branch):
                 return None
-            if not repo_identity and cve_id.lower() not in rel.lower():
+            if not repo_identity and cve_id not in cve_ids(rel):
                 return None
             if Path(rel).suffix.lower() not in POC_EXTENSIONS:
                 return None
@@ -83,9 +93,12 @@ def poc_files_from_directory(body, *, branch, owner, repo):
         name = str(entry.get('name') or '')
         if Path(name).suffix.lower() not in POC_EXTENSIONS or name.lower() in POC_SKIP:
             continue
-        if int(entry.get('size') or 0) > POC_MAX_BYTES:
+        try:
+            if int(entry.get('size') or 0) > POC_MAX_BYTES:
+                continue
+        except (ValueError, TypeError):
             continue
-        score = 2 if POC_FILENAME.search(name) else 1 if name.lower().startswith(('main.', 'run.')) else 0
+        score = 2 if POC_FILENAME.search(name) else 1 if name.lower().startswith(('main.', 'run.')) or name.lower() == 'readme.md' else 0
         if not score:
             continue
         url = str(entry.get('download_url') or '')
@@ -148,81 +161,208 @@ def poc_file_access_hint(text):
     return ''
 
 
+def _source_result(cve_id, source, url, status, note, *, filename=""):
+    return {
+        "cve_id": cve_id, "fonte_poc": source, "file": filename, "url": url,
+        "stato_estrazione": status, "evidence": [], "nota": note, "sha256": "",
+    }
+
+
 def analyze_poc_file(cve_id, source_name, file_name, raw_url, cache):
+    """Analizza soltanto il testo acquisito; conserva grado e localizzatore."""
     data, err = cache.get(raw_url)
-    base = {'cve_id': cve_id, 'fonte_poc': source_name, 'file': file_name,
-            'url': raw_url, 'stato_estrazione': 'non_disponibile' if err else 'letto',
-            'comportamento': '', 'estratto': '', 'nota': err,
-            'sha256': hashlib.sha256(data.encode('utf-8')).hexdigest() if data is not None else ''}
+    base = _source_result(cve_id, source_name, raw_url,
+                          "non_disponibile" if err else "letto", err, filename=file_name)
     if data is None:
         return base
-    if is_explicit_multi_cve_chain(data):
-        base.update(
-            stato_estrazione="escluso_catena_multi_cve",
-            nota="PoC con piu' CVE concatenate: non usato come evidenza isolata.",
-        )
+    base["sha256"] = hashlib.sha256(data.encode("utf-8")).hexdigest()
+    if data.lstrip().lower().startswith(("<!doctype html", "<html")):
+        base.update(stato_estrazione="non_disponibile", nota="Risposta HTML inattesa.")
         return base
-    evidence = poc_attack_payload_evidence(data, file_name)
+    if source_name == "Metasploit":
+        # Il nome del modulo puo' non contenere la CVE: verifichiamo le
+        # References dichiarate dal modulo ufficiale, senza caricarlo in Ruby.
+        refs = {("CVE-" + x).upper() for x in re.findall(
+            r"""\[\s*['"]CVE['"]\s*,\s*['"](\d{4}-\d{4,})['"]""", data, re.I)}
+        if cve_id not in refs:
+            base.update(stato_estrazione="identita_non_verificata",
+                        nota="Riferimento CVE non riconosciuto nel modulo.")
+            return base
+    if source_name == "GitHub":
+        mentioned = cve_ids(data)
+        if mentioned and cve_id not in mentioned:
+            base.update(stato_estrazione="identita_non_verificata",
+                        nota="Il testo menziona CVE diverse da quella richiesta.")
+            return base
+    if is_explicit_multi_cve_chain(data):
+        base.update(stato_estrazione="escluso_catena_multi_cve",
+                    nota="Fonte con piu' CVE concatenate: evidenza non isolabile.")
+        return base
+
+    evidence = source_claims(data, file_name, metasploit=source_name == "Metasploit")
+    # Una stringa puo' rappresentare un intento del client, non una
+    # operazione realmente eseguita sul bersaglio: resta un indizio.
+    if poc_attack_payload_evidence(data, file_name):
+        evidence.append({
+            "behavior": "process_execution", "strength": "partial", "line": None,
+            "reason": "segnale di esecuzione nel testo; relazione con il bersaglio da verificare",
+        })
+    hint = poc_file_access_hint(data)
+    if hint:
+        evidence.append({"behavior": "", "strength": "partial", "line": None, "reason": hint})
     if evidence:
-        base.update(stato_estrazione='evidenza_payload', comportamento='process_execution',
-                    estratto=evidence,
-                    nota='Esecuzione esplicita in stringa payload; da confermare il flusso verso il bersaglio.')
+        base.update(stato_estrazione="evidenze", evidence=evidence)
     else:
-        hint = poc_file_access_hint(data)
-        if hint:
-            base.update(stato_estrazione='indizio_non_sufficiente', nota=hint)
-        else:
-            base.update(stato_estrazione='nessun_pattern_esplicito',
-                        nota='Il parser statico non ha riconosciuto un evento host concreto.')
+        base.update(stato_estrazione="nessun_pattern_esplicito",
+                    nota="Nessuna operazione host esplicita riconosciuta nel testo.")
     return base
 
 
-def gather_pocs(cve_id, row, cache):
-    """Per CVE: massimo 1 cartella Vulhub e 1 repository GitHub, max 2 file ciascuno."""
-    findings = []
-    paths = [x for x in csv_items(row.get('vulhub_paths', '')) if x]
-    if paths:
-        path = paths[0]
-        try:
-            # Fonte allowlist Vulhub, senza seguire link arbitrari nel README.
-            safe_vulhub_readme_url(path)
-            api_url = 'https://api.github.com/repos/vulhub/vulhub/contents/' + quote(path, safe='/') + '?ref=master'
-            body, err = cache.get(api_url, api=True)
-            if body:
-                for filename, u in poc_files_from_directory(body, branch='master', owner='vulhub', repo='vulhub'):
-                    findings.append(analyze_poc_file(cve_id, 'Vulhub', filename, u, cache))
-            elif err:
-                findings.append({'cve_id': cve_id, 'fonte_poc': 'Vulhub', 'file': '', 'url': api_url,
-                                 'stato_estrazione': 'non_disponibile', 'comportamento': '',
-                                 'estratto': '', 'nota': err, 'sha256': ''})
-        except ValueError:
-            pass
-    # Evita un'altra richiesta API se una prova esplicita e' gia' nel PoC Vulhub.
-    if any(x.get('stato_estrazione') == 'evidenza_payload' for x in findings):
-        return findings
-    # Selezione repo dedicato alla CVE (non scanner generici/multi-CVE).
-    seen = set()
-    for url in csv_items(row.get('poc_urls', '')):
+def _safe_parts(path):
+    parts = path.split("/")
+    return parts if all(re.fullmatch(r"[A-Za-z0-9._-]+", x) and x not in (".", "..") for x in parts) else []
+
+
+def _candidate_subdirectories(body):
+    """Al massimo una sottocartella immediata con nome pertinente."""
+    try:
+        entries = json.loads(body)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(entries, list):
+        return []
+    candidates = []
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("type") != "dir":
+            continue
+        path = str(entry.get("path") or entry.get("name") or "")
+        if len(_safe_parts(path)) != 1:
+            continue
+        name = path.casefold()
+        if name in {"tests", "test", "docs", "images", "assets", "vendor", ".github", "node_modules"}:
+            continue
+        score = 2 if POC_FILENAME.search(name) else 1 if name in {"src", "code", "scripts"} else 0
+        if score:
+            candidates.append((score, path))
+    return [path for _, path in sorted(candidates, key=lambda x: (-x[0], x[1].casefold()))[:MAX_SUBDIRS_PER_REPO]]
+
+
+def gather_github(cve_id, poc_urls, cache):
+    findings, refs, seen = [], [], set()
+    for url in poc_urls:
         ref = parse_public_github_poc_url(url, cve_id)
-        if not ref:
+        if ref and ref not in seen:
+            seen.add(ref)
+            refs.append(ref)
+    direct = [ref for ref in refs if ref[0] == "direct"]
+    repos = [ref for ref in refs if ref[0] == "repo"]
+
+    for _, owner, repo, branch, rel in direct[:MAX_DIRECT_FILES_PER_CVE]:
+        raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{quote(rel, safe='/')}"
+        findings.append(analyze_poc_file(cve_id, "GitHub", rel, raw_url, cache))
+
+    for _, owner, repo, _, _ in repos[:MAX_REPOSITORIES_PER_CVE]:
+        root_url = f"https://api.github.com/repos/{owner}/{repo}/contents"
+        body, err = cache.get(root_url, api=True)
+        if err:
+            findings.append(_source_result(cve_id, "GitHub", root_url, "non_disponibile", err))
             continue
-        kind, owner, repo, branch, rel = ref
-        key = (owner.lower(), repo.lower())
-        if key in seen:
-            continue
-        seen.add(key)
-        if kind == 'direct':
-            raw_url = f'https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{quote(rel, safe="/")}'
-            findings.append(analyze_poc_file(cve_id, 'GitHub', rel, raw_url, cache))
-        else:
-            api_url = f'https://api.github.com/repos/{owner}/{repo}/contents'
-            body, err = cache.get(api_url, api=True)
-            if body:
-                for filename, u in poc_files_from_directory(body, branch='', owner=owner, repo=repo):
-                    findings.append(analyze_poc_file(cve_id, 'GitHub', filename, u, cache))
-            elif err:
-                findings.append({'cve_id': cve_id, 'fonte_poc': 'GitHub', 'file': '', 'url': api_url,
-                                 'stato_estrazione': 'non_disponibile', 'comportamento': '',
-                                 'estratto': '', 'nota': err, 'sha256': ''})
-        break
+        files = poc_files_from_directory(body, branch="", owner=owner, repo=repo)
+        # Non scandire ricorsivamente: se in radice manca codice,
+        # prova una sottocartella immediata anche quando c'e' un README.
+        if not any(Path(name).suffix.lower() not in {".md", ".txt"} for name, _ in files):
+            for path in _candidate_subdirectories(body):
+                sub_url = root_url + "/" + quote(path, safe="/")
+                subbody, suberr = cache.get(sub_url, api=True)
+                if suberr:
+                    findings.append(_source_result(cve_id, "GitHub", sub_url, "non_disponibile", suberr))
+                    continue
+                nested = poc_files_from_directory(subbody, branch="", owner=owner, repo=repo)
+                if nested:
+                    # Conserva al massimo un documento radice e un file
+                    # aggiuntivo; niente scansione/download massivi.
+                    files = files[:1] + nested[:(2 - min(len(files), 1))]
+        if not files:
+            findings.append(_source_result(cve_id, "GitHub", root_url, "nessun_pattern_esplicito",
+                "Nessun file compatibile nel perimetro di ricerca limitato."))
+        for filename, url in files[:2]:
+            findings.append(analyze_poc_file(cve_id, "GitHub", filename, url, cache))
+
+    if not refs:
+        findings.append(_source_result(cve_id, "GitHub", "", "nessun_riferimento",
+            "Nessun riferimento GitHub identificabile per questa CVE."))
     return findings
+
+
+def gather_metasploit(cve_id, modules, cache):
+    """Risolve soltanto i nomi dei moduli gia' indicizzati nel pool."""
+    findings = []
+    for name in modules[:MAX_MSF_MODULES_PER_CVE]:
+        parts = _safe_parts(name)
+        if len(parts) < 3 or parts[0] not in {"exploit", "exploits"}:
+            findings.append(_source_result(cve_id, "Metasploit", "",
+                "identita_non_verificata", "Nome modulo non supportato."))
+            continue
+        rel = "/".join(["modules", "exploits", *parts[1:]])
+        if not rel.endswith(".rb"):
+            rel += ".rb"
+        url = "https://raw.githubusercontent.com/rapid7/metasploit-framework/master/" + quote(rel, safe="/")
+        findings.append(analyze_poc_file(cve_id, "Metasploit", rel, url, cache))
+    return findings
+
+
+def load_edb_index(cache):
+    """Indice ufficiale CSV, scaricato una volta e conservato in cache."""
+    body, err = cache.get(EDB_INDEX_URL)
+    if err:
+        return {}, err
+    try:
+        reader = csv.DictReader(io.StringIO(body))
+        if not {"id", "file", "codes"}.issubset(reader.fieldnames or []):
+            return {}, "Schema indice Exploit-DB non riconosciuto."
+        records = {}
+        for row in reader:
+            ident = (row.get("id") or "").strip()
+            if re.fullmatch(r"[0-9]+", ident):
+                records[ident] = ((row.get("file") or "").strip(), row.get("codes") or "")
+        return records, ""
+    except (csv.Error, TypeError, ValueError):
+        return {}, "Indice Exploit-DB non interpretabile."
+
+
+def gather_exploitdb(cve_id, ids, index, index_error, cache):
+    """Usa esclusivamente gli EDB-ID del pool e verifica il riferimento CVE."""
+    if not ids:
+        return []
+    if index_error:
+        return [_source_result(cve_id, "Exploit-DB", EDB_INDEX_URL, "non_disponibile", index_error)]
+    findings = []
+    for ident in ids[:MAX_EDB_FILES_PER_CVE]:
+        record = index.get(ident)
+        if not re.fullmatch(r"[0-9]+", ident) or not record:
+            findings.append(_source_result(cve_id, "Exploit-DB", EDB_INDEX_URL,
+                "identita_non_verificata", "EDB-ID non presente nell'indice."))
+            continue
+        rel, codes = record
+        parts = _safe_parts(rel)
+        if cve_id not in cve_ids(codes):
+            findings.append(_source_result(cve_id, "Exploit-DB", EDB_INDEX_URL,
+                "identita_non_verificata", "Associazione CVE-EDB non confermata nell'indice."))
+            continue
+        if (len(parts) < 3 or parts[0] != "exploits" or Path(rel).stem != ident
+                or Path(rel).suffix.lower() not in POC_EXTENSIONS):
+            findings.append(_source_result(cve_id, "Exploit-DB", EDB_INDEX_URL,
+                "identita_non_verificata", "Percorso o formato testuale non supportato."))
+            continue
+        url = EDB_RAW_ROOT + quote(rel, safe="/")
+        findings.append(analyze_poc_file(cve_id, "Exploit-DB", rel, url, cache))
+    return findings
+
+
+def gather_pocs(cve_id, poc_urls, cache, *, modules=(), edb_ids=(), edb_index=None, edb_error=""):
+    """Un'unica rappresentazione delle evidenze, tre sorgenti circoscritte."""
+    return (
+        gather_github(cve_id, poc_urls, cache)
+        + gather_metasploit(cve_id, modules, cache)
+        + gather_exploitdb(cve_id, edb_ids, edb_index or {}, edb_error, cache)
+    )

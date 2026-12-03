@@ -1,6 +1,6 @@
 {
   "method_version": "5.0",
-  "run_utc": "2026-12-01T10:27:44.634759+00:00",
+  "run_utc": "2026-12-01T11:37:41.496367+00:00",
   "start_date": "2019-01-01",
   "end_date": "2026-11-17",
   "attack_vectors": [
@@ -176,144 +176,144 @@
       "file": "data/raw/nvd_feeds/nvdcve-2.0-2019.json.gz",
       "bytes": 10203789,
       "sha256": "3bf1f9b74f8f65be927f7da418c44efa5fc381527f90aa3ed3c3243798622aae",
-      "downloaded_this_run": true,
-      "acquired_utc": "2026-12-01T10:26:18.210262+00:00",
-      "cache_mtime_utc": "2026-12-01T10:26:18.195712+00:00"
+      "downloaded_this_run": false,
+      "acquired_utc": null,
+      "cache_mtime_utc": "2026-12-01T11:31:42.228769+00:00"
     },
     {
       "url": "https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-2020.json.gz",
       "file": "data/raw/nvd_feeds/nvdcve-2.0-2020.json.gz",
       "bytes": 14018415,
       "sha256": "6e9b5d320acda981f79bf69e86503dbeacaa4c8079b0948582b7de933d33485c",
-      "downloaded_this_run": true,
-      "acquired_utc": "2026-12-01T10:26:22.679344+00:00",
-      "cache_mtime_utc": "2026-12-01T10:26:22.663959+00:00"
+      "downloaded_this_run": false,
+      "acquired_utc": null,
+      "cache_mtime_utc": "2026-12-01T11:31:47.180641+00:00"
     },
     {
       "url": "https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-2021.json.gz",
       "file": "data/raw/nvd_feeds/nvdcve-2.0-2021.json.gz",
       "bytes": 16873299,
       "sha256": "2138964a5366aa0aa2ab9c9ef0cf6281e6cea649eac7230fdbe99fd2c75387a1",
-      "downloaded_this_run": true,
-      "acquired_utc": "2026-12-01T10:26:27.679578+00:00",
-      "cache_mtime_utc": "2026-12-01T10:26:27.661054+00:00"
+      "downloaded_this_run": false,
+      "acquired_utc": null,
+      "cache_mtime_utc": "2026-12-01T11:31:53.604063+00:00"
     },
     {
       "url": "https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-2022.json.gz",
       "file": "data/raw/nvd_feeds/nvdcve-2.0-2022.json.gz",
       "bytes": 18469764,
       "sha256": "e83116ed6a089412d2d9c8a908d34930e7f2c3409c33d26e0513472b83969c13",
-      "downloaded_this_run": true,
-      "acquired_utc": "2026-12-01T10:26:33.702118+00:00",
-      "cache_mtime_utc": "2026-12-01T10:26:33.682413+00:00"
+      "downloaded_this_run": false,
+      "acquired_utc": null,
+      "cache_mtime_utc": "2026-12-01T11:32:01.004256+00:00"
     },
     {
       "url": "https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-2023.json.gz",
       "file": "data/raw/nvd_feeds/nvdcve-2.0-2023.json.gz",
       "bytes": 20337546,
       "sha256": "103c488f380131c750bd7576981b7ced276e0a60b3e8e5dc5e96a8d2472304d7",
-      "downloaded_this_run": true,
-      "acquired_utc": "2026-12-01T10:26:40.201136+00:00",
-      "cache_mtime_utc": "2026-12-01T10:26:40.175484+00:00"
+      "downloaded_this_run": false,
+      "acquired_utc": null,
+      "cache_mtime_utc": "2026-12-01T11:32:08.281998+00:00"
     },
     {
       "url": "https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-2024.json.gz",
       "file": "data/raw/nvd_feeds/nvdcve-2.0-2024.json.gz",
       "bytes": 25204663,
       "sha256": "da3a4f6d8e6e18ed6e39257f0dc7b43c3841e81f15fe5561acdb34521b22842b",
-      "downloaded_this_run": true,
-      "acquired_utc": "2026-12-01T10:26:47.345324+00:00",
-      "cache_mtime_utc": "2026-12-01T10:26:47.323287+00:00"
+      "downloaded_this_run": false,
+      "acquired_utc": null,
+      "cache_mtime_utc": "2026-12-01T11:32:17.194210+00:00"
     },
     {
       "url": "https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-2025.json.gz",
       "file": "data/raw/nvd_feeds/nvdcve-2.0-2025.json.gz",
       "bytes": 25923122,
       "sha256": "1d4df3019d0633cc789f415fd9db8324f64d2d24eee7d32cda3ee04e604a7ae9",
-      "downloaded_this_run": true,
-      "acquired_utc": "2026-12-01T10:26:55.535228+00:00",
-      "cache_mtime_utc": "2026-12-01T10:26:55.512665+00:00"
+      "downloaded_this_run": false,
+      "acquired_utc": null,
+      "cache_mtime_utc": "2026-12-01T11:32:25.873985+00:00"
     },
     {
       "url": "https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-2026.json.gz",
       "file": "data/raw/nvd_feeds/nvdcve-2.0-2026.json.gz",
       "bytes": 50869304,
       "sha256": "4cb416ab516eb034ef88c790bd1a669ccb48fa28e918240b10ad59058b3e1de6",
-      "downloaded_this_run": true,
-      "acquired_utc": "2026-12-01T10:27:04.096042+00:00",
-      "cache_mtime_utc": "2026-12-01T10:27:04.056793+00:00"
+      "downloaded_this_run": false,
+      "acquired_utc": null,
+      "cache_mtime_utc": "2026-12-01T11:32:36.726130+00:00"
     },
     {
       "url": "https://raw.githubusercontent.com/vulhub/vulhub/master/environments.toml",
       "file": "data/raw/vulhub_environments.toml",
       "bytes": 81209,
       "sha256": "3f0cc28b7a9fcd6f5bfc6a6a03896c2c5a293127f1245198e0161774491af791",
-      "downloaded_this_run": true,
-      "acquired_utc": "2026-12-01T10:27:19.794068+00:00",
-      "cache_mtime_utc": "2026-12-01T10:27:19.785553+00:00"
+      "downloaded_this_run": false,
+      "acquired_utc": null,
+      "cache_mtime_utc": "2026-12-01T11:32:55.620789+00:00"
     },
     {
       "url": "https://raw.githubusercontent.com/rapid7/metasploit-framework/master/db/modules_metadata_base.json",
       "file": "data/raw/metasploit_metadata.json",
       "bytes": 11452127,
       "sha256": "d4ba3b07790e8c34c5755bcb4197369fe59bf73eb2190427d755687c24a345d6",
-      "downloaded_this_run": true,
-      "acquired_utc": "2026-12-01T10:27:20.288354+00:00",
-      "cache_mtime_utc": "2026-12-01T10:27:20.270795+00:00"
+      "downloaded_this_run": false,
+      "acquired_utc": null,
+      "cache_mtime_utc": "2026-12-01T11:32:56.247803+00:00"
     },
     {
       "url": "https://gitlab.com/exploit-database/exploitdb/-/raw/main/files_exploits.csv",
       "file": "data/raw/exploitdb.csv",
       "bytes": 10487356,
       "sha256": "b745d4e8ee8723257f879cfca090e75a5252b313122263bb5e76b63925c2cd1f",
-      "downloaded_this_run": true,
-      "acquired_utc": "2026-12-01T10:27:20.901645+00:00",
-      "cache_mtime_utc": "2026-12-01T10:27:20.884972+00:00"
+      "downloaded_this_run": false,
+      "acquired_utc": null,
+      "cache_mtime_utc": "2026-12-01T11:32:56.981739+00:00"
     },
     {
       "url": "https://codeload.github.com/nomi-sec/PoC-in-GitHub/zip/refs/heads/master",
       "file": "data/raw/poc_nomi_sec.zip",
       "bytes": 13149757,
       "sha256": "dd98d0fdcb563de95d2b5c769af48fbb9e0611a3062c5732eafcc945b281471f",
-      "downloaded_this_run": true,
-      "acquired_utc": "2026-12-01T10:27:22.953925+00:00",
-      "cache_mtime_utc": "2026-12-01T10:27:22.933854+00:00"
+      "downloaded_this_run": false,
+      "acquired_utc": null,
+      "cache_mtime_utc": "2026-12-01T11:33:01.660873+00:00"
     },
     {
       "url": "https://codeload.github.com/trickest/cve/zip/refs/heads/main",
       "file": "data/raw/poc_trickest.zip",
       "bytes": 132436314,
       "sha256": "90026812b421e515941a4c6fcc58520772d2936bf8199ad9c606176073686707",
-      "downloaded_this_run": true,
-      "acquired_utc": "2026-12-01T10:27:40.558153+00:00",
-      "cache_mtime_utc": "2026-12-01T10:27:40.463998+00:00"
+      "downloaded_this_run": false,
+      "acquired_utc": null,
+      "cache_mtime_utc": "2026-12-01T11:33:23.452723+00:00"
     },
     {
       "url": "https://raw.githubusercontent.com/falcosecurity/rules/main/rules/falco_rules.yaml",
       "file": "data/raw/falco_rules.yaml",
       "bytes": 64538,
       "sha256": "30a1a60263ab97650c851011468da03b17fc0096a7cfa3b6686eba5de73b865b",
-      "downloaded_this_run": true,
-      "acquired_utc": "2026-12-01T10:27:42.552986+00:00",
-      "cache_mtime_utc": "2026-12-01T10:27:42.543959+00:00"
+      "downloaded_this_run": false,
+      "acquired_utc": null,
+      "cache_mtime_utc": "2026-12-01T11:33:25.850545+00:00"
     },
     {
       "url": "https://raw.githubusercontent.com/falcosecurity/rules/main/rules/falco-incubating_rules.yaml",
       "file": "data/raw/falco-incubating_rules.yaml",
       "bytes": 70793,
       "sha256": "b384d16416ff610ca5672151e078fc62e7ea8d79f58d9851215a9d3d99e2e3b6",
-      "downloaded_this_run": true,
-      "acquired_utc": "2026-12-01T10:27:42.882700+00:00",
-      "cache_mtime_utc": "2026-12-01T10:27:42.872537+00:00"
+      "downloaded_this_run": false,
+      "acquired_utc": null,
+      "cache_mtime_utc": "2026-12-01T11:33:26.135541+00:00"
     },
     {
       "url": "https://raw.githubusercontent.com/falcosecurity/rules/main/rules/falco-sandbox_rules.yaml",
       "file": "data/raw/falco-sandbox_rules.yaml",
       "bytes": 100034,
       "sha256": "f05ad34f07c43930932ea6dd84c08a37bc8e5ba9f88901ca091ff1b52b3f33d3",
-      "downloaded_this_run": true,
-      "acquired_utc": "2026-12-01T10:27:43.168323+00:00",
-      "cache_mtime_utc": "2026-12-01T10:27:43.159805+00:00"
+      "downloaded_this_run": false,
+      "acquired_utc": null,
+      "cache_mtime_utc": "2026-12-01T11:33:26.455880+00:00"
     }
   ],
   "limitations": [

@@ -20,12 +20,77 @@ def uniq(xs):
     return list(dict.fromkeys(x for x in xs if x))
 
 
-def csv_items(raw):
+def json_list(raw, column):
+    """Le colonne strutturate del pool sono liste JSON, non stringhe CSV.
+
+    Una lista vuota e' valida; un valore malformato non deve far perdere
+    silenziosamente le fonti della CVE.
+    """
     try:
-        parsed = json.loads(raw or "[]")
-        return [str(s).strip() if s is not None else "" for s in parsed] if isinstance(parsed, list) else []
-    except (ValueError, TypeError):
-        return []
+        values = json.loads(raw or "[]")
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"{column}: JSON non valido") from exc
+    if not isinstance(values, list):
+        raise ValueError(f"{column}: attesa una lista JSON")
+    return values
+
+
+def csv_items(raw, column="lista"):
+    """Legge una lista JSON di stringhe, preservandone l'ordine."""
+    items = json_list(raw, column)
+    if any(not isinstance(item, str) for item in items):
+        raise ValueError(f"{column}: attese stringhe")
+    return uniq(item.strip() for item in items)
+
+
+def falco_rule_refs(raw):
+    """Formato reale del notebook: nome e URL sono nello stesso oggetto."""
+    refs = []
+    seen = set()
+    for item in json_list(raw, "falco_rules"):
+        if not isinstance(item, dict):
+            raise ValueError("falco_rules: attesi oggetti con rule_name e url")
+        name, url = item.get("rule_name"), item.get("url")
+        if not isinstance(name, str) or not name.strip() or not isinstance(url, str) or not url.strip():
+            raise ValueError("falco_rules: rule_name e url obbligatori")
+        name, url = name.strip(), url.strip()
+        key = (name, url)
+        if key in seen:
+            continue
+        seen.add(key)
+        refs.append({
+            "rule_name": name,
+            "url": url,
+            "maturity": str(item.get("maturity") or ""),
+            "enabled_declared": item.get("enabled_declared"),
+        })
+    return refs
+
+
+def vulhub_readme_paths(raw):
+    """Traduce i link gia' presenti in environment_refs in percorsi README.
+
+    Non verifica la disponibilita' di un ambiente e non filtra alcuna CVE.
+    URL di altre piattaforme non sono supportati da questo parser documentale.
+    """
+    paths = []
+    for url in csv_items(raw, "environment_refs"):
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            continue
+        parts = parsed.path.strip("/").split("/")
+        if (parsed.scheme != "https" or parsed.netloc.lower() != "github.com"
+                or len(parts) != 6
+                or parts[:4] != ["vulhub", "vulhub", "tree", "master"]):
+            continue
+        path = "/".join(parts[4:])
+        try:
+            safe_vulhub_readme_url(path)
+        except ValueError:
+            continue
+        paths.append(path)
+    return uniq(paths)
 
 
 def norm_name(name):
