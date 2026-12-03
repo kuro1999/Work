@@ -11,6 +11,9 @@
 # Catalogo delle capacità di Falco
 !**/sensor_selector/falco_inventory.json
 
+# Collection: conserva tutti i file
+!**/collection/**
+
 # Output: conserva soltanto il dataset iniziale e il CSV finale
 **/output/**
 !**/output/**/
