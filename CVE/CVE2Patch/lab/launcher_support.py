@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import socket
 import subprocess
 import tempfile
 import time
@@ -128,6 +129,30 @@ def reviewed_mount(row, service, volume, source_dir, approvals):
     raise LabError(f"{service}: host bind/unknown volume requires manual review.")
 
 
+def reviewed_runtime_options(row, config, approvals):
+    """Apply only the reviewed, application-specific JVM compatibility option."""
+    approval = approvals.get(row["cve_id"])
+    if approval is None:
+        return []
+    expected = {"JAVA_TOOL_OPTIONS": "-XX:-UseContainerSupport"}
+    if (row["cve_id"] != "CVE-2023-46604" or approval.get("service") != "activemq"
+            or approval.get("image") != "vulhub/activemq:5.17.3"
+            or approval.get("environment") != expected):
+        raise LabError("Unexpected runtime compatibility approval; review required.")
+    service = config["services"].get(approval["service"])
+    if not service or service.get("image") != approval["image"]:
+        raise LabError("Reviewed runtime option does not match the actual service and image.")
+    environment = service.get("environment")
+    if environment is None:
+        environment = {}
+    if not isinstance(environment, dict):
+        raise LabError("Unexpected Compose environment format.")
+    if "JAVA_TOOL_OPTIONS" in environment and environment["JAVA_TOOL_OPTIONS"] != expected["JAVA_TOOL_OPTIONS"]:
+        raise LabError("Existing JAVA_TOOL_OPTIONS differs from the reviewed setting; review required.")
+    service["environment"] = {**environment, **expected}
+    return [dict(approval)]
+
+
 def build_image(plan, platform, run):
     base = ensure_image(plan["base"], platform)
     # Reviewed Dockerfile has no COPY/ADD or external build-time downloads.
@@ -162,7 +187,7 @@ def http_probe(url, json_body=False):
     return int(status.strip()), body
 
 
-def check_health(row, compose_call, attempts=6, delay=2):
+def check_health(row, compose_call, attempts=None, delay=2):
     kind = row.get("health_kind", "")
     if not kind:
         print("[health] No application-specific check configured.", flush=True)
@@ -172,17 +197,20 @@ def check_health(row, compose_call, attempts=6, delay=2):
     if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.username or parsed.password:
         raise LabError("Health endpoint must be HTTP on IPv4 loopback.")
     version = row["expected_version"]
-    if kind not in ("grafana_json", "vite_http", "apache_http", "imagemagick_http"):
+    if kind not in ("grafana_json", "vite_http", "apache_http", "imagemagick_http", "activemq_http_tcp"):
         raise LabError(f"Unknown health check: {kind}")
     if not version:
         raise LabError("Missing expected application version.")
+    if attempts is None:
+        # A Java service can take longer to initialize than a lightweight HTTP server.
+        attempts = 20 if kind == "activemq_http_tcp" else 6
     last_error = "No response"
     for attempt in range(attempts):
         print(f"[health] HTTP check {attempt + 1}/{attempts}: {url}", flush=True)
         try:
             status, body = http_probe(url, json_body=(kind == "grafana_json"))
             print(f"[health] HTTP {status}", flush=True)
-            if status != 200:
+            if status != (401 if kind == "activemq_http_tcp" else 200):
                 raise ValueError(f"Unexpected HTTP status {status}")
             if kind == "grafana_json":
                 payload = json.loads(body)
@@ -190,6 +218,10 @@ def check_health(row, compose_call, attempts=6, delay=2):
                     raise ValueError("Grafana version or database check failed")
                 print(f"[health] Grafana {version}; database ok", flush=True)
                 return {"state": "ok", "http_status": status, "response": payload}
+            if kind == "activemq_http_tcp":
+                with socket.create_connection(("127.0.0.1", 61616), timeout=3):
+                    pass
+                print("[health] ActiveMQ broker TCP reachable", flush=True)
             break
         except (OSError, ValueError, AttributeError) as exc:
             last_error = str(exc)
@@ -208,6 +240,9 @@ def check_health(row, compose_call, attempts=6, delay=2):
         elif kind == "apache_http":
             output = compose_call("exec", "-T", "--interactive=false", "apache", "httpd", "-v", **opts)
             match = re.search(r"Server version:\s*Apache/([\d.]+)", output)
+        elif kind == "activemq_http_tcp":
+            output = compose_call("logs", "--no-color", "--tail", "200", "activemq", **opts)
+            match = re.search(r"Apache ActiveMQ ([\d.]+) \([^\n]*\) started\b", output)
         else:
             output = compose_call("exec", "-T", "--interactive=false", "web", "convert", "-version", **opts)
             match = re.search(r"Version:\s*ImageMagick\s+([\d.]+-\d+)\b", output)
@@ -215,7 +250,10 @@ def check_health(row, compose_call, attempts=6, delay=2):
         if observed != version:
             raise ValueError(f"Expected version {version}, observed {observed}; output: {output[-1000:].strip()}")
         print(f"[health] Version confirmed: {observed}", flush=True)
-        return {"state": "ok", "http_status": status, "observed_version": observed}
+        result = {"state": "ok", "http_status": status, "observed_version": observed}
+        if kind == "activemq_http_tcp":
+            result["tcp"] = {"host": "127.0.0.1", "port": 61616, "state": "reachable"}
+        return result
     except (OSError, ValueError, LabError) as exc:
         print(f"[health] Version check failed: {exc}", flush=True)
         return {"state": "failed", "http_status": status, "expected_version": version, "error": str(exc)}

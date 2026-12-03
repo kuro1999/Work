@@ -51,7 +51,7 @@ import hashlib
 import json
 import tempfile
 from pathlib import Path
-from unittest.mock import patch, Mock
+from unittest.mock import patch, Mock, MagicMock
 import lab
 import launcher_support as support
 
@@ -269,6 +269,96 @@ class ReviewedMountTests(unittest.TestCase):
             file.symlink_to(substitute)
             with self.assertRaises(LabError):
                 lab.safe_config(copy.deepcopy(original), {"cve_id": "test"}, path, approval)
+
+class ActiveMQTests(unittest.TestCase):
+    def fixture(self):
+        row = cases()["CVE-2023-46604"]
+        config = {"name": project(row), "services": {"activemq": {
+            "image": "vulhub/activemq:5.17.3",
+            "environment": {"OTHER_SETTING": "unchanged"},
+            "ports": [{"published": "8161", "target": 8161}, {"published": "61616", "target": 61616}]
+        }}}
+        config = lab.safe_config(config)
+        lab.native_platform(config)
+        return row, config
+
+    def test_scoped_runtime_option_preserves_other_settings(self):
+        row, c = self.fixture()
+        approval = lab.CONFIG["reviewed_runtime_options"]
+        evidence = support.reviewed_runtime_options(row, c, approval)
+        self.assertEqual(len(evidence), 1)
+        self.assertEqual(c["services"]["activemq"]["environment"], {
+            "OTHER_SETTING": "unchanged", "JAVA_TOOL_OPTIONS": "-XX:-UseContainerSupport"})
+        self.assertEqual(c["services"]["activemq"]["ports"][0]["host_ip"], "127.0.0.1")
+        self.assertEqual(c["services"]["activemq"]["pull_policy"], "never")
+        self.assertEqual(support.reviewed_runtime_options(row, c, approval), evidence)
+        other = copy.deepcopy(GRAFANA)
+        self.assertEqual(support.reviewed_runtime_options(cases()["CVE-2021-43798"], other, approval), [])
+        self.assertEqual(other, GRAFANA)
+
+    def test_mismatched_runtime_option_refused(self):
+        row, c = self.fixture()
+        approval = lab.CONFIG["reviewed_runtime_options"]
+        c["services"]["activemq"]["image"] = "vulhub/activemq:other"
+        with self.assertRaises(LabError):
+            support.reviewed_runtime_options(row, c, approval)
+        row, c = self.fixture()
+        c["services"]["activemq"]["environment"]["JAVA_TOOL_OPTIONS"] = "-XX:+UseContainerSupport"
+        with self.assertRaises(LabError):
+            support.reviewed_runtime_options(row, c, approval)
+        bad = copy.deepcopy(approval)
+        bad[row["cve_id"]]["environment"]["JAVA_TOOL_OPTIONS"] = "unreviewed"
+        row, c = self.fixture()
+        with self.assertRaises(LabError):
+            support.reviewed_runtime_options(row, c, bad)
+
+    def test_migrate_only_exact_prior_config(self):
+        row, old = self.fixture()
+        new = copy.deepcopy(old)
+        support.reviewed_runtime_options(row, new, lab.CONFIG["reviewed_runtime_options"])
+        with tempfile.TemporaryDirectory() as temp, patch.object(lab, "HOME", Path(temp)):
+            directory = lab.results(row)
+            path = directory / "compose.generated.json"
+            lab.write_json(path, old)
+            lab.store_config(row, new, None, old)
+            self.assertEqual(json.loads(path.read_text()), new)
+            self.assertEqual(json.loads((directory / "compose.v1.2.json").read_text()), old)
+            lab.store_config(row, new, None, old)
+            changed = copy.deepcopy(old)
+            changed["services"]["activemq"]["ports"][0]["published"] = "9999"
+            lab.write_json(path, changed)
+            with self.assertRaises(LabError):
+                lab.store_config(row, new, None, old)
+            self.assertEqual(json.loads(path.read_text()), changed)
+
+    def test_http_tcp_and_version(self):
+        row, _ = self.fixture()
+        command = Mock(return_value="INFO | Apache ActiveMQ 5.17.3 (localhost, ID:test) started")
+        with patch.object(support, "http_probe", return_value=(401, "")), patch.object(
+            support.socket, "create_connection", return_value=MagicMock()
+        ) as tcp:
+            result = support.check_health(row, command, attempts=1)
+        self.assertEqual(result["state"], "ok")
+        self.assertEqual(result["observed_version"], "5.17.3")
+        self.assertEqual(result["tcp"]["state"], "reachable")
+        tcp.assert_called_once_with(("127.0.0.1", 61616), timeout=3)
+        self.assertEqual(command.call_args.args, ("logs", "--no-color", "--tail", "200", "activemq"))
+
+    def test_reject_bad_http_tcp_and_version(self):
+        row, _ = self.fixture()
+        for status, exception, logs in [
+            (500, None, "Apache ActiveMQ 5.17.3 (localhost, ID:test) started"),
+            (401, ConnectionRefusedError("broker unavailable"), ""),
+            (401, None, "Apache ActiveMQ 5.17.4 (localhost, ID:test) started"),
+            (401, None, "Apache ActiveMQ 5.17.3 (localhost, ID:test) is starting"),
+        ]:
+            with self.subTest(status=status, exception=exception, logs=logs), patch.object(
+                support, "http_probe", return_value=(status, "")
+            ), patch.object(support.socket, "create_connection",
+                return_value=MagicMock(), side_effect=exception):
+                result = support.check_health(row, Mock(return_value=logs), attempts=1)
+                self.assertEqual(result["state"], "failed")
+
 
 if __name__ == "__main__":
     unittest.main()

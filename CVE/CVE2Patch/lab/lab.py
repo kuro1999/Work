@@ -11,7 +11,7 @@ import uuid
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from launcher_support import LabError, ensure_image, reviewed_builds, build_image, check_health, reviewed_mount
+from launcher_support import LabError, ensure_image, reviewed_builds, build_image, check_health, reviewed_mount, reviewed_runtime_options
 
 HERE = Path(__file__).resolve().parent
 CONFIG = json.loads((HERE / "lab_config.json").read_text())
@@ -172,17 +172,22 @@ def record(row, data):
     write_json(path, data)
 
 
-def store_config(row, config, legacy):
+def store_config(row, config, legacy, previous_runtime_config=None):
     path = results(row) / "compose.generated.json"
     if path.exists():
         old = json.loads(path.read_text())
         if old != config:
-            if old != legacy:
+            if previous_runtime_config is not None and old == previous_runtime_config:
+                backup = path.with_name("compose.v1.2.json")
+            elif legacy is not None and old == legacy:
+                backup = path.with_name("compose.v1.json")
+            else:
                 raise LabError("Generated Compose differs from previous run; review results before continuing.")
-            # Upgrade only the known v1 normalized config; retain the old evidence.
-            backup = path.with_name("compose.v1.json")
+            # Back up only an exactly recognized earlier normalized configuration.
             if not backup.exists():
                 write_json(backup, old)
+            elif json.loads(backup.read_text()) != old:
+                raise LabError("Existing Compose backup differs; review results before continuing.")
     write_json(path, config)
     return path
 
@@ -225,6 +230,10 @@ def start(row):
         legacy = json.loads(json.dumps(config)) if not plans else None
         stage = "image_prepare"
         platform = native_platform(config)
+        before_runtime = json.loads(json.dumps(config))
+        runtime_options = reviewed_runtime_options(row, config, CONFIG.get("reviewed_runtime_options", {}))
+        data["reviewed_runtime_options"] = runtime_options
+        previous_runtime_config = before_runtime if runtime_options else None
         data["platform"] = platform
         for plan in plans:
             identities[plan["image"]] = build_image(plan, platform, run)
@@ -234,7 +243,7 @@ def start(row):
                 identities[image] = ensure_image(image, platform)
         data["images"] = {image: info["repo_digests"] for image, info in identities.items()}
         stage = "compose_config"
-        path = store_config(row, config, legacy)
+        path = store_config(row, config, legacy, previous_runtime_config)
         data["compose_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
         stage = "container_start"
         attempted_up = True

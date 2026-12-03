@@ -51,7 +51,7 @@ con modifiche tracciate non viene resettato. I risultati precedenti non vengono 
 
 ## 2. Avvio, arresto e verifica
 
-Aggiornamento launcher 1.2: sostituire i file della cartella `lab/` con
+Aggiornamento launcher 1.3: sostituire i file della cartella `lab/` con
 quelli di questo archivio. Il setup e le 20 CVE rimangono invariati:
 nessun reinstall di Docker/Falco e nessuna modifica al notebook.
 Verificare che gli ambienti precedenti siano spenti.
@@ -95,6 +95,22 @@ altri bind mount. Imposta il singolo file in sola lettura e
 `create_host_path: false`, senza modificare il file Vulhub originale.
 Il record contiene l'evidenza del montaggio autorizzato.
 
+Compatibilità ActiveMQ (CVE-2023-46604): Java 11.0.16 nell'immagine originale
+`vulhub/activemq:5.17.3` si arrestava nella gestione dei cgroups v2 della VM.
+Il workaround verificato manualmente il 3 dicembre 2026 imposta
+`JAVA_TOOL_OPTIONS=-XX:-UseContainerSupport` solo per il servizio activemq.
+La scelta è esplicita in `reviewed_runtime_options`: non altera il checkout,
+gli altri servizi, le porte o i cgroups dell'host. La JVM non usa più i
+limiti dei container per il dimensionamento automatico delle risorse; il
+log originale conferma un heap massimo configurato esplicitamente a 1 GiB.
+Il parametro e la sua motivazione sono registrati nel run.json. Il launcher
+non sovrascrive un valore JAVA_TOOL_OPTIONS diverso da quello approvato.
+La vecchia configurazione generata è migrata solo se coincide esattamente
+con la normalizzazione 1.2 senza questa opzione, e conservata in
+`compose.v1.2.json`. Prima di usare la nuova versione, fermare l'avvio
+manuale con `python3 lab/lab.py stop CVE-2023-46604`.
+L'override temporaneo usato per il test non è più necessario.
+
 Il launcher mantiene porte su `127.0.0.1`, rifiuta configurazioni con
 accesso non previsto all'host, risorse esterne e privilegi aggiuntivi.
 Non rimuove volumi con `down -v`. Non avvia due diverse CVE gestite
@@ -115,6 +131,7 @@ Un'interruzione da tastiera viene registrata quando possibile.
 | CVE-2025-30208 (Vite) | HTTP 200 sulla root, versione 6.2.2 dai log |
 | CVE-2021-41773 (Apache) | HTTP 200 sulla root, versione 2.4.49 da httpd -v |
 | CVE-2022-44268 (ImageMagick) | HTTP 200 sulla root, versione 7.1.0-49 da convert -version |
+| CVE-2023-46604 (ActiveMQ) | HTTP 401 sulla root, connessione TCP locale 61616, versione 5.17.3 e broker started dai log |
 | Altri | Nessun controllo applicativo ancora definito |
 
 Le CVE non ancora configurate possono risultare
@@ -137,7 +154,8 @@ Risultati fuori dal repository:
   il suo identificativo viene comunque registrato.
 - `history/*.json`: registrazione distinta di ogni nuovo tentativo.
 - `compose.v1.json` e `history/legacy-v1.json`: backup della configurazione
-  precedente e dell'ultimo esito v1, quando migrabili. Le configurazioni
+  precedente e dell'ultimo esito v1, quando migrabili. Per ActiveMQ
+  viene mantenuto anche `compose.v1.2.json`, se presente la configurazione precedente. Le configurazioni
   inattese non vengono sovrascritte. I tentativi non registrati dalla
   versione precedente non sono recuperabili automaticamente.
 - `development_set.csv`: manifest operativo derivato dal development set
@@ -156,8 +174,11 @@ Situazione osservata sulla VM prima di questo aggiornamento:
 Grafana due avvii automatici e health ok; Vite due avvii e controllo
 HTTP manuale; Apache build e un avvio manuali con HTTP e versione ok;
 aiohttp variante ARM64 incompatibile. Il supporto attuale alle build, il setup e la correzione non interattiva sono
-stati provati sulla VM. Il nuovo montaggio autorizzato e il suo health check
-automatico non sono ancora stati provati con Docker; 23 test offline passati.
+stati provati sulla VM. Il montaggio ImageMagick e il relativo health check
+sono stati verificati con Docker. ActiveMQ è stato avviato manualmente con
+l'opzione JVM e ha risposto HTTP 401, confermando dai log la versione 5.17.3.
+Il nuovo automatismo ActiveMQ richiede ancora verifica nella VM.
+28 test offline passati.
 
 ## 4. Test offline
 
@@ -175,7 +196,7 @@ exploit è incluso.
 
 ## Fonti
 
-Consultazione documentazione ufficiale: 2 dicembre 2026.
+Consultazione documentazione ufficiale: 2–3 dicembre 2026.
 
 - Docker Engine Ubuntu: https://docs.docker.com/engine/install/ubuntu/
 - Docker Compose config: https://docs.docker.com/reference/cli/docker/compose/config/
@@ -188,3 +209,5 @@ Consultazione documentazione ufficiale: 2 dicembre 2026.
 - Vulhub: https://github.com/vulhub/vulhub
 - Dati locali: tesi7.txt, development_set.csv, output terminale della VM
   originale (commit, versioni, verifica Grafana).
+
+- Java 11, opzione UseContainerSupport: https://docs.oracle.com/en/java/javase/11/tools/java.html (3 dicembre 2026).

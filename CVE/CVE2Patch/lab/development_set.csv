@@ -12,7 +12,7 @@ selection_order,ranking,cve_id,product,attack_vector,score,vulhub_path,mode,heal
 11,37,CVE-2026-24061,GNU Inetutils,NETWORK,83.33,inetutils/CVE-2026-24061,compose,,,
 12,45,CVE-2022-0543,Redis,NETWORK,80.0,redis/CVE-2022-0543,compose,,,
 13,25,CVE-2023-38646,Metabase,NETWORK,85.0,metabase/CVE-2023-38646,compose,,,
-14,49,CVE-2023-46604,Apache ActiveMQ,NETWORK,80.0,activemq/CVE-2023-46604,compose,,,
+14,49,CVE-2023-46604,Apache ActiveMQ,NETWORK,80.0,activemq/CVE-2023-46604,compose,http://127.0.0.1:8161/,5.17.3,activemq_http_tcp
 15,52,CVE-2024-36401,GeoServer,NETWORK,80.0,geoserver/CVE-2024-36401,compose,,,
 16,58,CVE-2025-32433,Erlang/OTP SSH,NETWORK,80.0,erlang/CVE-2025-32433,compose,,,
 17,33,CVE-2025-55182,React Server Components,NETWORK,85.0,react/CVE-2025-55182,compose,,,
