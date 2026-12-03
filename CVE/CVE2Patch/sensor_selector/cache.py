@@ -1,18 +1,19 @@
 """Download controllati e cache: regole Falco, README Vulhub e PoC.
 
-Permette --offline e limita le sorgenti GitHub autorizzate. I download
+Permette --offline e limita le sorgenti autorizzate. I download
 servono solo a leggere testo, mai ad eseguire exploit.
 """
 from __future__ import annotations
 import hashlib
 import os
+import re
 import threading
 import urllib.error
 import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .utils import (MAX_BYTES, POC_MAX_BYTES, POC_API_BUDGET_DEFAULT,
                     USER_AGENT, github_raw_url, safe_vulhub_readme_url)
@@ -141,6 +142,46 @@ class VulhubCache:
             list(pool.map(self.get, paths))
 
 
+# Solo l'indice ufficiale e i file testuali identificati da esso. Il limite
+# maggiorato vale esclusivamente per l'indice, non per i singoli sorgenti.
+EDB_RAW_ROOT = "https://gitlab.com/exploit-database/exploitdb/-/raw/main/"
+EDB_INDEX_URL = EDB_RAW_ROOT + "files_exploits.csv"
+EDB_INDEX_MAX_BYTES = 32 * 1024 * 1024
+
+
+def allowed_poc_url(url, api=False):
+    try:
+        p = urlsplit(url)
+        if p.scheme != "https" or p.username or p.password or p.fragment:
+            return False
+        if p.netloc.lower() == "api.github.com":
+            return api
+        if api:
+            return False
+        if p.netloc.lower() == "raw.githubusercontent.com":
+            return True
+        if url == EDB_INDEX_URL:
+            return True
+        if p.netloc.lower() != "gitlab.com" or not url.startswith(EDB_RAW_ROOT + "exploits/"):
+            return False
+        parts = unquote(url.removeprefix(EDB_RAW_ROOT)).split("/")
+        return (not p.query and len(parts) >= 3 and
+                all(re.fullmatch(r"[A-Za-z0-9._-]+", x) and x not in (".", "..") for x in parts) and
+                bool(re.fullmatch(r"[0-9]+\.(?:py|rb|sh|js|php|go|java|c|pl|txt|md)", parts[-1], re.I)))
+    except (ValueError, TypeError):
+        return False
+
+
+class _PocRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Non inoltra richieste o token verso un host differente."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old = urlsplit(req.full_url)
+        if (urlsplit(newurl).netloc.lower() != old.netloc.lower()
+                or not allowed_poc_url(newurl, api=old.netloc.lower() == "api.github.com")):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 class PocCache:
     def __init__(self, folder, *, offline=False, refresh=False, api_budget=POC_API_BUDGET_DEFAULT, timeout=12):
         self.folder = folder
@@ -152,17 +193,16 @@ class PocCache:
         self.stats = Counter()
 
     def get(self, url, api=False):
+        if not allowed_poc_url(url, api=api):
+            return None, "invalid_url"
         p = urlsplit(url)
-        if p.scheme != 'https' or p.netloc.lower() not in ('api.github.com', 'raw.githubusercontent.com'):
-            return None, 'invalid_host'
-        if api != (p.netloc.lower() == 'api.github.com'):
-            return None, 'invalid_api_kind'
+        max_bytes = EDB_INDEX_MAX_BYTES if url == EDB_INDEX_URL else (800_000 if api else POC_MAX_BYTES)
         key = hashlib.sha256(url.encode('utf-8')).hexdigest()
         path = self.folder / (key + ('.json' if api else '.txt'))
         if path.is_file() and not self.refresh:
             try:
                 b = path.read_bytes()
-                if len(b) > (800_000 if api else POC_MAX_BYTES):
+                if len(b) > max_bytes:
                     raise ValueError('cached_file_too_large')
                 self.stats['from_cache'] += 1
                 return b.decode('utf-8-sig'), ''
@@ -185,14 +225,17 @@ class PocCache:
             if api and os.environ.get('GITHUB_TOKEN'):
                 h['Authorization'] = 'Bearer ' + os.environ['GITHUB_TOKEN']
             request = urllib.request.Request(url, headers=h)
-            with urllib.request.urlopen(request, timeout=self.timeout) as r:
+            opener = urllib.request.build_opener(_PocRedirectHandler())
+            with opener.open(request, timeout=self.timeout) as r:
                 f = urlsplit(r.url)
-                if f.scheme != 'https' or f.netloc.lower() != p.netloc.lower():
+                if f.netloc.lower() != p.netloc.lower() or not allowed_poc_url(r.url, api=api):
                     return None, 'unsafe_redirect'
-                b = r.read((800_000 if api else POC_MAX_BYTES)+1)
-            if len(b) > (800_000 if api else POC_MAX_BYTES):
+                b = r.read(max_bytes + 1)
+            if len(b) > max_bytes:
                 return None, 'file_too_large'
             text = b.decode('utf-8-sig')
+            if text.lstrip().lower().startswith(("<!doctype html", "<html")):
+                return None, "unexpected_html"
             path.write_bytes(b)
             self.stats['api_downloaded' if api else 'files_downloaded'] += 1
             return text, ''

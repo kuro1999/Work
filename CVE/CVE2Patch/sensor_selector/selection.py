@@ -1,7 +1,7 @@
 """Associazione conservativa delle evidenze CVE alle capacita' di Falco.
 
 Il dataset e' gia' selezionato a monte: ogni CVE ricevuta produce una riga.
-La descrizione NVD e' contesto; non determina autonomamente una syscall.
+La descrizione NVD puo' motivare ipotesi deboli, mai confermare una syscall.
 """
 from __future__ import annotations
 
@@ -12,12 +12,13 @@ from .falco_capabilities import (
     document_mapping, event_default, event_families, field_documented,
 )
 from .presentation import Observation, matrix_row
+from .evidence import description_support
 
 BEHAVIOR_PATTERNS = {
     "command_execution": [
         r"\bcommand injection\b", r"\bremote command execution\b",
-        r"\bos commands?\b", r"\bshell commands?\b",
-        r"\bexecut(?:e|ion of) (?:arbitrary )?(?:system |os |shell )?commands?\b",
+        r"\b(?:os|operating system) commands?\b", r"\bshell commands?\b",
+        r"\bexecut(?:e|ion of) (?:arbitrary )?(?:operating system |system |os |shell )?commands?\b",
         r"\bcommand execution\b", r"\brun (?:arbitrary |system |shell )?commands?\b",
     ],
     "file_write": [
@@ -53,6 +54,53 @@ def evidence_from_description(description):
             if any(pattern.search(description or "") for pattern in patterns)]
 
 
+# Solo conseguenze esplicite; vulnerabilita' generiche (RCE, traversal,
+# privilege escalation, authentication bypass) non implicano di per se'
+# execve, open o setuid. Le associazioni NVD rimangono ipotesi alternative.
+NVD_OBSERVABLE_PATTERNS = {
+    "command_execution": (
+        r"\bcommand injection\b",
+        r"\b(?:remote|arbitrary|os|operating system|shell) command execution\b",
+        r"\bexecut(?:e|ion of) (?:arbitrary |system |os |operating system |shell )+commands?\b",
+        r"\brun arbitrary (?:operating system |system |os |shell )?commands?\b",
+    ),
+    "file_access": (
+        r"\barbitrary file (?:read|disclosure)\b",
+        r"\bread (?:arbitrary|local|sensitive|any) files?\b",
+        r"\bdisclos(?:e|ure of) (?:arbitrary|local|sensitive) files?\b",
+        r"\bfile disclosure\b",
+    ),
+    "file_write": (
+        r"\barbitrary file write\b",
+        r"\bwrite (?:arbitrary|local|sensitive|any) files?\b",
+        r"\boverwrite (?:arbitrary |the |an? )?(?:host |target |system )?(?:files?|binary|executable)\b",
+    ),
+}
+
+# Riutilizzo esclusivamente eventi e campi dell'inventario v3. Non aggiungo
+# famiglie o modifico il catalogo documentale.
+NVD_MAPPINGS = {
+    "command_execution": document_mapping("process_execution"),
+    "file_access": document_mapping("file_access"),
+    "file_write": (
+        "file_write", ("open", "openat", "openat2", "creat"),
+        ("fd.name", "proc.name", "evt.is_open_write", "evt.is_open_create", "evt.failed"),
+    ),
+}
+
+
+def observable_from_description(description):
+    """Ipotesi specifiche dalla descrizione: da sole non generano candidati."""
+    mapping = {"command_execution": "process_execution",
+               "file_access": "file_access", "file_write": "file_write"}
+    return [
+        behavior for behavior in NVD_OBSERVABLE_PATTERNS
+        if description_support(description, mapping[behavior])
+        or any(re.search(pattern, description or "", re.I)
+               for pattern in NVD_OBSERVABLE_PATTERNS[behavior])
+    ]
+
+
 def select_cve(row, rules, readmes, pocs=()):
     """Combina proposte documentali senza confonderle con eventi osservati.
 
@@ -63,6 +111,9 @@ def select_cve(row, rules, readmes, pocs=()):
     behaviors, observations, sources, notes = [], [], [], []
     has_candidate = False
     needs_review = False
+    mapped_sources = set()
+    description = row.get("description", "")
+    nvd_url = "https://nvd.nist.gov/vuln/detail/" + row["cve_id"]
 
     def remember_source(label, url):
         if label and url:
@@ -79,29 +130,82 @@ def select_cve(row, rules, readmes, pocs=()):
         if traces:
             notes.append("Tracepoint: " + ", ".join(traces) + "; verificare disponibilita' effettiva.")
 
-    def add_mapping(behavior, source):
-        mapping = document_mapping(behavior)
+    def add_mapping(behavior, source, mapping=None):
+        mapping = mapping if mapping is not None else document_mapping(behavior)
         if mapping is None:
             return False
         key, suggested_events, suggested_fields = mapping
         known = tuple(event for event in suggested_events if event in SYSTEM_EVENTS)
         if not known:
             return False
+        fields = tuple(field for field in suggested_fields if field_documented(field, known))
+        if not fields:
+            return False
         label = capability_label(key)
+        # Non duplicare la medesima ipotesi quando la fonte cita piu' volte il comportamento.
+        source_key = (behavior, source, known, fields)
+        if source_key in mapped_sources:
+            return True
+        mapped_sources.add(source_key)
         behaviors.append(BEHAVIOR_LABELS.get(behavior, behavior))
         observations.append(Observation(
             source=source,
             event_capabilities={event: (label,) for event in known},
-            fields=tuple(field for field in suggested_fields
-                         if field_documented(field, known)),
+            fields=fields,
             basis="hypothesis",
         ))
         event_notes(known)
         return True
 
+    def apply_documentary_evidence(item, source, locator=""):
+        """Candidatura = ipotesi ragionevole, non certezza runtime.
+
+        Una dichiarazione concreta sul bersaglio e' sufficiente. Un indizio
+        contestuale richiede una conseguenza compatibile gia' descritta
+        per questa CVE. Due indizi deboli non vengono sommati.
+        """
+        nonlocal has_candidate, needs_review
+        behavior = item.get("behavior", "")
+        mapping = NVD_MAPPINGS.get(behavior)
+        mapped = bool(behavior and add_mapping(behavior, source, mapping))
+        strength = item.get("strength")
+        corroboration = ""
+        if mapped and strength == "contextual":
+            corroboration = description_support(
+                description, behavior,
+                allow_generic_execution=(
+                    behavior == "process_execution"
+                    and item.get("evidence_kind") == "execution_api_in_attack_section"
+                ),
+            )
+        candidate = mapped and (strength == "documented" or bool(corroboration))
+        if candidate:
+            has_candidate = True
+        else:
+            needs_review = True
+
+        prefix = source + ((" [" + locator + "]") if locator else "")
+        reason = item.get("reason") or "Relazione col bersaglio non dimostrata."
+        if corroboration:
+            remember_source("NVD", nvd_url)
+            notes.append(f"{prefix}: ipotesi documentale motivata; {reason} NVD: {corroboration}.")
+        elif candidate:
+            notes.append(f"{prefix}: ipotesi documentale motivata; {reason}.")
+        else:
+            notes.append(f"{prefix}: indizio da verificare; {reason}")
+        if candidate:
+            notes.append("Candidatura documentale: operazione plausibile sul bersaglio; syscall e campi da confermare.")
+
     # 1. Regole gia' associate alla CVE nel dataset.
     for rule in rules:
         status = rule["status"]
+        maturity = rule.get("maturity")
+        if maturity:
+            notes.append(f"{rule['source']}: maturita' nel dataset = {maturity}.")
+        if rule.get("enabled_declared") is False:
+            notes.append(f"{rule['source']}: dichiarata disabilitata nel dataset.")
+            if status == "parsed":
+                status = "partial"
         if status not in ("parsed", "partial"):
             if rule.get("note"):
                 remember_source(rule["source"], rule["url"])
@@ -197,50 +301,69 @@ def select_cve(row, rules, readmes, pocs=()):
                                       if item.get("heading")))
         if headings:
             notes.append("Vulhub, sezione: " + ", ".join(headings))
-        for behavior in readme["behaviors"]:
-            if not add_mapping(behavior, readme["source"]):
-                continue
-            if behavior == "file_access":
-                needs_review = True
-                paths = list(dict.fromkeys(item.get("matched_path", "") for item in readme["evidence"]
-                                           if item.get("matched_path")))
-                suffix = " (" + ", ".join(paths) + ")" if paths else ""
-                notes.append("Percorso nel documento" + suffix + ": verificare apertura dal bersaglio.")
-            elif behavior == "process_execution":
-                has_candidate = True
-                notes.append("API di esecuzione nel README: verificare il processo bersaglio e la syscall.")
+        for item in readme["evidence"]:
+            heading = item.get("heading", "")
+            number = item.get("line_in_section")
+            locator = heading + (f", riga nella sezione {number}" if number else "")
+            apply_documentary_evidence(item, readme["source"], locator)
+            path = item.get("matched_path")
+            if path:
+                notes.append("Percorso nel documento (" + path + "): verificare apertura dal bersaglio.")
 
-    # 3. Analisi statica facoltativa dei PoC: indizi, mai prova runtime.
+    # 3. Analisi statica di fonti gia' collegate al pool. Le fonti
+    # non disponibili restano esplicite; non sono evidenze positive.
     for poc in pocs:
         label = "PoC " + poc.get("fonte_poc", "")
-        state = poc.get("stato_estrazione")
-        if state == "evidenza_payload" and add_mapping(poc.get("comportamento", ""), label):
-            remember_source(label, poc.get("url", ""))
-            needs_review = True
-            notes.append("PoC: verificare che il payload raggiunga il servizio vulnerabile.")
-        elif state in ("indizio_non_sufficiente", "escluso_catena_multi_cve", "non_disponibile"):
-            remember_source(label, poc.get("url", ""))
-            if poc.get("nota"):
-                notes.append(label + ": " + poc["nota"])
-            if state == "indizio_non_sufficiente":
-                needs_review = True
+        remember_source(label, poc.get("url", ""))
+        filename = poc.get("file", "")
+        if poc.get("nota"):
+            prefix = label + ((" [" + filename + "]") if filename else "")
+            notes.append(prefix + ": " + poc["nota"])
+        for item in poc.get("evidence", ()):
+            locator = filename
+            if item.get("line"):
+                locator += f":{item['line']}"
+            # Includi un identificatore del testo letto, senza esporre
+            # frammenti di codice o istruzioni operative.
+            digest = poc.get("sha256", "")
+            if digest:
+                locator += " (sha256 " + digest[:12] + ")"
+            apply_documentary_evidence(item, label, locator)
 
-    # 4. La sola descrizione consente di indicare un comportamento generico.
-    if not behaviors:
-        description_behaviors = evidence_from_description(row.get("description", ""))
-        if description_behaviors:
-            remember_source("NVD", "https://nvd.nist.gov/vuln/detail/" + row["cve_id"])
+    # 4. Fallback NVD: solo se le fonti piu' specifiche non hanno
+    # gia' fornito eventi. Distinguere comportamento generico da ipotesi
+    # di sensore. Il solo testo NVD non produce mai un candidato forte.
+    if not any(observation.event_capabilities for observation in observations):
+        description_behaviors = evidence_from_description(description)
+        specific = observable_from_description(description)
+        if description_behaviors or specific:
+            remember_source("NVD", nvd_url)
             behaviors.extend(BEHAVIOR_LABELS.get(key, key) for key in description_behaviors)
             if not has_candidate:
                 needs_review = True
-            notes.append("Descrizione NVD: non sufficiente per associare una syscall.")
+            mapped = []
+            for key in specific:
+                if add_mapping(key, "NVD", NVD_MAPPINGS[key]):
+                    mapped.append(BEHAVIOR_LABELS.get(key, key))
+            if mapped:
+                notes.append("Descrizione NVD: ipotesi di sensore per "
+                             + ", ".join(mapped)
+                             + "; verificare che il comportamento avvenga sul bersaglio.")
+                if "file_write" in specific:
+                    notes.append("Flag di scrittura/creazione da verificare per l'evento effettivo.")
+            else:
+                notes.append("Descrizione NVD: non sufficiente per associare una syscall.")
     if not sources:
-        remember_source("NVD", "https://nvd.nist.gov/vuln/detail/" + row["cve_id"])
+        remember_source("NVD", nvd_url)
 
-    if needs_review:
-        status = "da_verificare"
-    elif has_candidate:
+    # Una fonte indipendente e sufficientemente motivata non viene
+    # invalidata da una fonte secondaria debole: le note restano visibili.
+    if has_candidate:
         status = "candidato"
+        if needs_review:
+            notes.append("Almeno una associazione documentale motivata; gli altri indizi restano da verificare.")
+    elif needs_review:
+        status = "da_verificare"
     else:
         status = "evidenza_insufficiente"
         notes.append("Nessuna associazione documentale motivata alle capacita' Falco.")
