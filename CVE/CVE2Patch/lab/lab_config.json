@@ -1,0 +1,49 @@
+{
+  "vulhub_commit": "9b90d4276f84feed6333286afeb7e1250379a1da",
+  "docker_version": "29.10.1",
+  "compose_version": "5.8.1",
+  "falco_version": "0.45.2",
+  "reference_os": "Ubuntu 26.04.1 LTS",
+  "reference_kernel": "7.0.0-44-generic",
+  "reference_arch": "amd64",
+  "falco_service": "falco-modern-bpf.service",
+  "launcher_version": "1.3",
+  "reviewed_builds": {
+    "CVE-2021-41773": {
+      "service": "apache",
+      "dockerfile": "Dockerfile",
+      "dockerfile_sha256": "5cbbee921ff77f6bf06c8dece361fc47bdd8778eb76f676cdbd2f0e45d41bf20",
+      "base_tag": "vulhub/httpd:2.4.49",
+      "base_digest": "sha256:a6c32432b1ed40818488e238769e962a4151ef3b74b54416d9d5d396ba8cab5f",
+      "local_image": "cve2patch-local/httpd:2.4.49-managed"
+    }
+  },
+  "reviewed_mounts": {
+    "CVE-2022-44268": [
+      {
+        "service": "web",
+        "source": "index.php",
+        "target": "/var/www/html/index.php",
+        "sha256": "8c08e251f3e806b3130144035513b1e67ce7db7a675abe79d9bdee76195bd074"
+      }
+    ],
+    "CVE-2019-6116": [
+      {
+        "service": "web",
+        "source": "index.php",
+        "target": "/var/www/html/index.php",
+        "sha256": "a8a945df548fff54a8b0a608ebe7444f7c6a7b4141fb001c572fd361092e9855"
+      }
+    ]
+  },
+  "reviewed_runtime_options": {
+    "CVE-2023-46604": {
+      "service": "activemq",
+      "image": "vulhub/activemq:5.17.3",
+      "environment": {
+        "JAVA_TOOL_OPTIONS": "-XX:-UseContainerSupport"
+      },
+      "reason": "OpenJDK 11.0.16 cgroup v2 initialization crash in reference VM; observed workaround on 2026-12-03"
+    }
+  }
+}
