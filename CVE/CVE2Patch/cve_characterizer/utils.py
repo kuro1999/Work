@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
-USER_AGENT = "CVE2Patch-Sensor-Selector (academic observability analysis)"
+USER_AGENT = "CVE2Patch-CVE-Characterizer (academic observability analysis)"
 MAX_BYTES = 4 * 1024 * 1024
 POC_MAX_BYTES = 200_000
 POC_API_BUDGET_DEFAULT = 45
@@ -61,7 +61,6 @@ def falco_rule_refs(raw):
         refs.append({
             "rule_name": name,
             "url": url,
-            "maturity": str(item.get("maturity") or ""),
             "enabled_declared": item.get("enabled_declared"),
         })
     return refs
@@ -144,12 +143,12 @@ def safe_vulhub_readme_url(path: str) -> str:
     return f"https://raw.githubusercontent.com/vulhub/vulhub/master/{parts[0]}/{parts[1]}/README.md"
 
 
-def write_csv(path, rows):
+def write_csv(path, rows, columns):
     path.parent.mkdir(parents=True, exist_ok=True)
     if not rows:
         raise ValueError("Nessun risultato da scrivere")
     with path.open("w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+        writer = csv.DictWriter(f, fieldnames=columns)
         writer.writeheader()
         writer.writerows(rows)
 

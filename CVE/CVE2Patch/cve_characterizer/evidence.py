@@ -1,9 +1,9 @@
-"""Evidenze documentali per formulare ipotesi di osservabilita' Falco.
+"""Estrazione di operazioni documentate sul bersaglio.
 
-Gradi interni (non nuovi stati CSV):
+Qualita' dell'attribuzione alla fonte (non stati della CVE):
 - documented: conseguenza concreta esplicitamente attribuita al bersaglio;
 - contextual: indizio concreto da corroborare con la descrizione della CVE;
-- partial: indizio ambiguo, non sufficiente per una candidatura.
+- partial: indizio ambiguo, non sufficiente per attribuire un'operazione al bersaglio.
 
 Non interpretiamo il risultato come osservazione runtime e non eseguiamo
 codice esterno. Le regole lessicali non sono analisi semantica completa.
@@ -36,7 +36,9 @@ _CONSEQUENCES = {
         r"\b(?:read(?:s|ing)?|access(?:es|ing)?|retrieve(?:s|d|ing)?|disclos(?:e|es|ed|ing))\s+(?:the )?(?:contents? of )?(?:any|arbitrary|local|sensitive|system|remote) files?\b",
         r"\baccess to (?:any|arbitrary|local|sensitive|system) files?\b",
         r"\b(?:read|access) (?:any|arbitrary|local|sensitive) file(?:s)? on the (?:local |target |server'?s )?filesystem\b",
-        r"\bcontents? of arbitrary files?\b",
+        r"\bcontents? of (?:an? )?arbitrary\s*\.?\s*files?\b",
+        r"\breturn(?:ing|s)? arbitrary files?\b",
+        r"\bmap urls? to files? outside\b",
     ),
     "file_write": (
         r"\barbitrary file (?:write|creation|overwrite)\b",
@@ -50,7 +52,7 @@ _CODE_EXECUTION = (
     r"\bremote execution (?:of code|on the remote host)\b",
     r"\brce\b",
 )
-# Evita promozioni in frasi che escludono l'operazione o parlano di un
+# Evita associazioni in frasi che escludono l'operazione o parlano di un
 # tentativo irrisolto. I modali positivi (can/may) sono ammessi: attestano
 # una possibilita' documentata, non un esito sperimentale.
 _NEGATED = re.compile(r"\b(?:cannot|can not|never|not|doesn['’]t|does not|fails? to|attempts? to|unable to|prevents?)\b", re.I)
@@ -89,11 +91,12 @@ def _matches(text, patterns):
 
 
 def description_support(description, behavior, *, allow_generic_execution=False):
-    """Corrobora l'effetto CVE; non crea da solo una candidatura.
+    """Verifica se la descrizione sostiene un'operazione concreta sul bersaglio.
 
     L'esecuzione di codice generica e' complementare soltanto a un indizio
     concreto di processo in una riproduzione, non a una generica stringa PoC.
     """
+    description = re.sub(r"\barbitrary\.\s+files?\b", lambda m: m.group(0).replace(".", ""), description or "", flags=re.I)
     if _matches(description, _CONSEQUENCES.get(behavior, ())):
         return "conseguenza specifica coerente nella descrizione CVE"
     if behavior == "process_execution" and allow_generic_execution and _matches(description, _CODE_EXECUTION):

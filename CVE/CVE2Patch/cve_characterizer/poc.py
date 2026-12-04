@@ -4,13 +4,10 @@ GitHub, Metasploit e Exploit-DB: solo testo, mai esecuzione o ricerca
 indiscriminata. Le evidenze sono normalizzate indipendentemente dalla fonte.
 """
 from __future__ import annotations
-import ast
 import csv
 import io
-import hashlib
 import json
 import re
-import warnings
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -33,20 +30,6 @@ POC_FILENAME = re.compile(r'(?:^|[^a-z])(?:poc|exploit|attack|exp|cve)[^/]*', re
 
 
 POC_SKIP = {'setup.py', 'manage.py', 'requirements.py', 'conftest.py', 'docker-compose.py'}
-
-
-POC_VICTIM_EXEC = re.compile(
-    r'(?:\b(?:T\s*\(\s*java\.lang\.Runtime\s*\)|(?:java\.lang\.)?Runtime)\s*\.\s*getRuntime\s*\(\s*\)\s*\.\s*exec\s*\('
-    r'|ProcessBuilder\s*\('
-    r'|__import__\s*\(\s*[\\\'\"]os[\\\'\"]\s*\)\s*\.\s*(?:system|popen)\s*\('
-    r'|\b(?:shell_exec|passthru)\s*\()', re.I
-)
-
-
-POC_TRANSPORT = re.compile(r'\b(?:requests\.(?:get|post|put|request)|urllib|httpx\.|'
-                           r'http\.client|fetch\s*\(|axios\.|curl\b|wget\b|'
-                           r'socket\.|http\.NewRequest|HTTP::|Net::HTTP|'
-                           r'request\s*\(|post\s*\()', re.I)
 
 
 def parse_public_github_poc_url(url, cve_id):
@@ -78,7 +61,7 @@ def parse_public_github_poc_url(url, cve_id):
         return None
 
 
-def poc_files_from_directory(body, *, branch, owner, repo):
+def poc_files_from_directory(body, *, owner, repo):
     """Massimo 2 file: nomi PoC specifici, o main.* solo in repo CVE dedicato."""
     try:
         data = json.loads(body)
@@ -113,69 +96,20 @@ def poc_files_from_directory(body, *, branch, owner, repo):
     return [(name, url) for _, name, url in ranked[:2]]
 
 
-def poc_attack_payload_evidence(source, filename):
-    """Riconosce solo un sink di processo IN una stringa di payload inviato.
-
-    Evita il falso positivo frequente: `os.system` nel codice Python del PoC
-    significa spesso che gira sul computer dell'attaccante, non sul bersaglio.
-    """
-    if not POC_TRANSPORT.search(source):
-        return None
-    suffix = Path(filename).suffix.lower()
-    if suffix == '.py':
-        try:
-            # Alcuni PoC contengono stringhe Python con backslash non escapati.
-            # Sono avvisi del codice ESTERNO analizzato, non del nostro parser.
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", SyntaxWarning)
-                tree = ast.parse(source)
-        except (SyntaxError, ValueError):
-            return None
-        strings = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
-        candidates = [s for s in strings if POC_VICTIM_EXEC.search(s)]
-        # Per evitare docstring/tutorial non pertinenti, richiedere variabile
-        # payload o header esplicita nella sorgente del PoC.
-        if not re.search(r'\b(?:payload|header|headers|data|body|params|url|command|cmd)\b', source, re.I):
-            return None
-        if candidates:
-            fragment = candidates[0]
-            match = POC_VICTIM_EXEC.search(fragment)
-            return fragment[max(0,match.start()-90):match.end()+110].replace('\n',' ')[:260]
-    else:
-        # Per altri linguaggi richiediamo l'API all'interno di una stringa
-        # payload associata a una richiesta HTTP; mai promuovere codice locale
-        # non quotato (es. shell `os.system` / builder del PoC).
-        for line in source.splitlines():
-            match = POC_VICTIM_EXEC.search(line)
-            if not match:
-                continue
-            if re.search(r'\b(?:payload|header|body|data|curl|fetch|request|post|url)\b', line, re.I):
-                return line.strip()[:260]
-    return None
-
-
-def poc_file_access_hint(text):
-    """Solo indizio, MAI promuovere automaticamente file access a candidato."""
-    if re.search(r'(?:/etc/passwd|/etc/shadow|/proc/self/environ)', text, re.I):
-        return 'Percorso sensibile nel PoC; accesso dal processo bersaglio non dimostrato.'
-    return ''
-
-
 def _source_result(cve_id, source, url, status, note, *, filename=""):
     return {
         "cve_id": cve_id, "fonte_poc": source, "file": filename, "url": url,
-        "stato_estrazione": status, "evidence": [], "nota": note, "sha256": "",
+        "stato_estrazione": status, "evidence": [], "nota": note,
     }
 
 
 def analyze_poc_file(cve_id, source_name, file_name, raw_url, cache):
-    """Analizza soltanto il testo acquisito; conserva grado e localizzatore."""
+    """Analizza soltanto il testo acquisito; raccoglie affermazioni documentali sul bersaglio."""
     data, err = cache.get(raw_url)
     base = _source_result(cve_id, source_name, raw_url,
                           "non_disponibile" if err else "letto", err, filename=file_name)
     if data is None:
         return base
-    base["sha256"] = hashlib.sha256(data.encode("utf-8")).hexdigest()
     if data.lstrip().lower().startswith(("<!doctype html", "<html")):
         base.update(stato_estrazione="non_disponibile", nota="Risposta HTML inattesa.")
         return base
@@ -200,21 +134,11 @@ def analyze_poc_file(cve_id, source_name, file_name, raw_url, cache):
         return base
 
     evidence = source_claims(data, file_name, metasploit=source_name == "Metasploit")
-    # Una stringa puo' rappresentare un intento del client, non una
-    # operazione realmente eseguita sul bersaglio: resta un indizio.
-    if poc_attack_payload_evidence(data, file_name):
-        evidence.append({
-            "behavior": "process_execution", "strength": "partial", "line": None,
-            "reason": "segnale di esecuzione nel testo; relazione con il bersaglio da verificare",
-        })
-    hint = poc_file_access_hint(data)
-    if hint:
-        evidence.append({"behavior": "", "strength": "partial", "line": None, "reason": hint})
     if evidence:
         base.update(stato_estrazione="evidenze", evidence=evidence)
     else:
         base.update(stato_estrazione="nessun_pattern_esplicito",
-                    nota="Nessuna operazione host esplicita riconosciuta nel testo.")
+                    nota="Nessuna operazione sul bersaglio riconosciuta nel testo consultato.")
     return base
 
 
@@ -267,7 +191,7 @@ def gather_github(cve_id, poc_urls, cache):
         if err:
             findings.append(_source_result(cve_id, "GitHub", root_url, "non_disponibile", err))
             continue
-        files = poc_files_from_directory(body, branch="", owner=owner, repo=repo)
+        files = poc_files_from_directory(body, owner=owner, repo=repo)
         # Non scandire ricorsivamente: se in radice manca codice,
         # prova una sottocartella immediata anche quando c'e' un README.
         if not any(Path(name).suffix.lower() not in {".md", ".txt"} for name, _ in files):
@@ -277,7 +201,7 @@ def gather_github(cve_id, poc_urls, cache):
                 if suberr:
                     findings.append(_source_result(cve_id, "GitHub", sub_url, "non_disponibile", suberr))
                     continue
-                nested = poc_files_from_directory(subbody, branch="", owner=owner, repo=repo)
+                nested = poc_files_from_directory(subbody, owner=owner, repo=repo)
                 if nested:
                     # Conserva al massimo un documento radice e un file
                     # aggiuntivo; niente scansione/download massivi.

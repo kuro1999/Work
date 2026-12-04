@@ -1,7 +1,7 @@
-"""Inventario tecnico e tassonomia delle capacita' di osservazione di Falco.
+"""Inventario tecnico e tassonomia delle primitive documentate di Falco.
 
 L'inventario (dati ufficiali congelati) stabilisce il supporto documentale.
-La tassonomia e' una classificazione di ricerca, non una whitelist.
+La tassonomia e' una classificazione di ricerca, non una raccomandazione.
 Nessuna di queste informazioni costituisce una prova di detection.
 """
 from __future__ import annotations
@@ -176,7 +176,7 @@ def field_documented(field, events):
     """Controllo documentale, non una validazione completa del filtro.
 
     Per evt.arg.<nome> e evt.rawarg.<nome> controlla che almeno una
-    variante degli eventi candidati esponga davvero l'argomento.
+    variante degli eventi associati esponga davvero l'argomento.
     Non attribuisce il campo a un ramo della condizione.
     """
     info = field_info(field)
@@ -197,7 +197,7 @@ def field_documented(field, events):
 
 
 # Mappature conservative per i soli comportamenti oggi estratti dai parser
-# documentali. Non trasformiamo automaticamente una descrizione NVD in syscall.
+# documentali. Una descrizione generica non implica una syscall.
 DOCUMENT_MAPPING = {
     "process_execution": (
         "process_execution", ("execve", "execveat"),
@@ -207,18 +207,12 @@ DOCUMENT_MAPPING = {
         "file_access", ("open", "openat", "openat2"),
         ("fd.name", "proc.name", "evt.is_open_read", "evt.failed"),
     ),
+    "file_write": (
+        "file_write", ("open", "openat", "openat2", "creat"),
+        ("fd.name", "proc.name", "evt.is_open_write", "evt.is_open_create", "evt.failed"),
+    ),
 }
-
-BEHAVIOR_LABELS = {
-    "command_execution": "esecuzione comandi",
-    "code_execution_generic": "esecuzione codice generica",
-    "file_write": "scrittura file",
-    "file_access": "accesso file",
-    "privilege_escalation": "escalation privilegi",
-    "authentication_bypass": "bypass autenticazione",
-    "process_execution": "esecuzione processo esterno",
-}
-
 
 def document_mapping(behavior):
+    """Associa operazioni concrete a eventi/campi documentati, non a sensori scelti."""
     return DOCUMENT_MAPPING.get(behavior)

@@ -1,0 +1,25 @@
+# Allowlist per la versione congelata di CVE2Patch
+*
+!*/
+!/.gitignore
+!*.py
+!**/cve_characterizer/falco_inventory.json
+!**/cve_characterizer/README.md
+
+# Unici dataset versionabili del nuovo Characterizer
+**/output/**
+!**/output/**/
+!**/output/**/initial_pool.csv
+!**/output/**/cve_characterization.csv
+
+# Dataset originali/intermedi e cache (nomi conservati per riuso)
+**/data/
+**/sensor_rule_cache/
+**/sensor_vulhub_cache/
+**/sensor_poc_cache/
+
+# Ambienti locali e file temporanei
+**/__pycache__/
+**/.ipynb_checkpoints/
+**/.venv/
+**/venv/

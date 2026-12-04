@@ -50,26 +50,6 @@ def attack_sections(text):
     return result
 
 
-def short_excerpt_around_match(line, start, end, max_len=340):
-    """Conserva la parte della riga contenente il match, anche nei payload lunghi."""
-    if len(line) <= max_len:
-        return line.strip()
-    left = max(0, start - 95)
-    right = min(len(line), max(left + max_len, end + 100))
-    return line[left:right].strip()
-
-
-def evidence_excerpt(section, match):
-    """Conserva testo effettivamente presente nel README, incluso il match."""
-    pos = match.start()
-    line_start = section.rfind("\n", 0, pos) + 1
-    line_end = section.find("\n", match.end())
-    if line_end == -1:
-        line_end = len(section)
-    line = section[line_start:line_end]
-    return short_excerpt_around_match(line, match.start()-line_start, match.end()-line_start)
-
-
 SENSITIVE_PATH = re.compile(
     r"(?<![\w])/(?:etc/(?:passwd|shadow)|proc/self/environ|var/jenkins_home/[^\s\"'<>]+)\b", re.I
 )
@@ -98,7 +78,7 @@ _TARGET_CONTEXT = re.compile(
 def file_access_evidence(section, heading, *, max_evidence=2):
     """Record real README lines (not generated claims about HTTP or syscalls).
 
-    This is a *candidate* file-access observable. A path inside an attacker
+    This is a documentary file-access hint. A path inside an attacker
     command does not prove that the vulnerable process opened it; the operator
     should verify that the context refers to the victim's file access.
     """
@@ -123,8 +103,6 @@ def file_access_evidence(section, heading, *, max_evidence=2):
             "behavior": "file_access",
             "heading": heading,
             "line_in_section": idx + 1,
-            "matched_path": m.group(0),
-            "excerpt": short_excerpt_around_match(line, m.start(), m.end()),
             "evidence_kind": "file_path_in_attack_section",
             "strength": "contextual" if contextual else "partial",
             "reason": (
@@ -141,24 +119,23 @@ def parse_vulhub_readme(cve_id, path, text):
     """Extract specific attack-section evidence without running the PoC."""
     mentioned = set(x.upper() for x in CVE_PATTERN.findall(text))
     if mentioned and cve_id not in mentioned:
-        return "identity_mismatch", [], [], []
+        return "identity_mismatch", []
     if cve_id not in mentioned and path.rsplit("/", 1)[-1].upper() != cve_id:
-        return "identity_unverified", [], [], []
+        return "identity_unverified", []
     sections = attack_sections(text)
     # Un README che dichiara una catena di CVE non e' prova isolata
     # per l'assegnazione del sensore alla singola vulnerabilita'.
     if is_explicit_multi_cve_chain(text) or any(
         is_explicit_multi_cve_chain(part) for _, part in sections
     ):
-        return "excluded_multi_cve_chain", [], [], []
+        return "excluded_multi_cve_chain", []
     if not sections:
-        return "no_attack_section", [], [], []
-    found, evidence = [], []
+        return "no_attack_section", []
+    evidence = []
     for heading, section in sections:
         # Stessi criteri delle fonti PoC: dichiarazioni esplicite oppure
         # evidenze contestuali da corroborare nella descrizione CVE.
         for claim in documented_host_claims(section, prose=True):
-            found.append(claim["behavior"])
             evidence.append({**claim, "heading": heading,
                              "line_in_section": claim["line"],
                              "evidence_kind": "documented_host_operation"})
@@ -178,8 +155,6 @@ def parse_vulhub_readme(cve_id, path, text):
                     "behavior": "process_execution",
                     "heading": heading,
                     "line_in_section": line_number,
-                    "excerpt": evidence_excerpt(section, match),
-                    "matched_text": match.group(0),
                     "evidence_kind": "execution_api_in_attack_section",
                     "strength": "contextual" if contextual else "partial",
                     "reason": (
@@ -194,16 +169,12 @@ def parse_vulhub_readme(cve_id, path, text):
             if process_hint and process_hint["strength"] == "contextual":
                 break
         if process_hint:
-            found.append("process_execution")
             evidence.append(process_hint)
         file_hits = file_access_evidence(section, heading)
-        if file_hits:
-            if "file_access" not in found:
-                found.append("file_access")
-            evidence.extend(file_hits)
-    if found:
-        return "observable_documented", sorted(set(found)), evidence, sections
-    return "no_concrete_host_observable", [], [], sections
+        evidence.extend(file_hits)
+    if evidence:
+        return "observable_documented", evidence
+    return "no_concrete_host_observable", []
 
 
 def inspect_vulhub(cve_id, path, cache):
@@ -212,14 +183,14 @@ def inspect_vulhub(cve_id, path, cache):
         url = safe_vulhub_readme_url(path)
     except ValueError as exc:
         return {"source": "Vulhub", "url": "", "status": "unavailable",
-                "behaviors": [], "evidence": [], "note": str(exc)}
+                "evidence": [], "note": str(exc)}
     content, err, _ = cache.get(path)
     result = {"source": "Vulhub", "url": url, "status": "",
-              "behaviors": [], "evidence": [], "note": ""}
+              "evidence": [], "note": ""}
     if err:
         result.update(status="unavailable", note=err)
         return result
 
-    status, behaviors, evidence, _ = parse_vulhub_readme(cve_id, path, content)
-    result.update(status=status, behaviors=behaviors, evidence=evidence)
+    status, evidence = parse_vulhub_readme(cve_id, path, content)
+    result.update(status=status, evidence=evidence)
     return result

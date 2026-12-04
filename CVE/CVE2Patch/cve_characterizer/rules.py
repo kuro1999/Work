@@ -157,7 +157,9 @@ def parse_falco(text, expected_name):
         status = "partial"
         notes.append("Regola con estensioni/override: risolvere il contesto completo.")
     notes.append("Estrazione lessicale; non valuta integralmente la logica della condizione.")
+    description = " ".join(str(rule.get("desc") or "").split())[:240]
     return {"status": status, "events": events, "references": references,
+            "description": description,
             "fields": fields, "positive_open_flags": positive_open_flags(expanded),
             "note": " ".join(notes)}
 
