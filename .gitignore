@@ -23,3 +23,5 @@
 **/.ipynb_checkpoints/
 **/.venv/
 **/venv/
+# Dataset sperimentale delle 20 CVE
+!/CVE/CVE2Patch/collection/CVE2Patch_development_characterization.csv
