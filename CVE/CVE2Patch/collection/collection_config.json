@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "default_seconds": 60,
+  "minimum_seconds": 15,
+  "maximum_seconds": 180,
+  "startup_grace_seconds": 20,
+  "trace_max_mib": 512,
+  "log_max_mib": 64,
+  "min_free_mib": 2048,
+  "snaplen_bytes": 80,
+  "command_timeout_seconds": 60,
+  "offline_timeout_seconds": 120
+}
