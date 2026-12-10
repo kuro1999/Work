@@ -24,4 +24,5 @@
 **/.venv/
 **/venv/
 # Dataset sperimentale delle 20 CVE
-!/CVE/CVE2Patch/collection/CVE2Patch_development_characterization.csv
+!/CVE/CVE2Patch/collection/CVE2Patch_development_characterization_final.csv
+!/CVE/CVE2Patch/collection/CVE2Patch_manual_review_sources_v2.csv

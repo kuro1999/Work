@@ -83,11 +83,25 @@ def _sentences(text):
 
 
 def _matches(text, patterns):
-    return any(
-        not _NEGATED.search(sentence) and
-        any(re.search(pattern, sentence, re.I) for pattern in patterns)
-        for sentence in _sentences(text)
-    )
+    for sentence in _sentences(text):
+        if _NEGATED.search(sentence):
+            # Una subordinata concessiva finale puo' negare una
+            # circostanza, senza negare l'operazione principale.
+            sentence = re.split(
+                r",\s*even\s+(?:when|if)\b",
+                sentence,
+                maxsplit=1,
+                flags=re.I,
+            )[0]
+
+            if _NEGATED.search(sentence):
+                continue
+
+        if any(re.search(pattern, sentence, re.I)
+               for pattern in patterns):
+            return True
+
+    return False
 
 
 def description_support(description, behavior, *, allow_generic_execution=False):
