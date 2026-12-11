@@ -115,6 +115,29 @@ def safe_config(config, row=None, source_dir=None, approvals=None, mount_evidenc
                     mount_evidence.append(evidence)
             elif volume.get("type") not in ("volume", "tmpfs"):
                 raise LabError(f"{name}: host bind/unknown volume requires manual review.")
+        # TeamCity: disable remote Java debugging.
+        if row and row["cve_id"] == "CVE-2024-27198" and name == "web":
+            environment = service.get("environment", {})
+            if not isinstance(environment, dict):
+                raise LabError("Unexpected TeamCity environment format.")
+
+            opts = environment.get("TEAMCITY_SERVER_OPTS", "")
+            environment["TEAMCITY_SERVER_OPTS"] = " ".join(
+                opt for opt in opts.split()
+                if not opt.startswith(("-agentlib:jdwp", "-Xrunjdwp"))
+            )
+            service["environment"] = environment
+
+            service["ports"] = [
+                port for port in service.get("ports", [])
+                if not (
+                    isinstance(port, dict)
+                    and (
+                        str(port.get("target")) == "5005"
+                        or str(port.get("published")) == "5005"
+                    )
+                )
+            ]
         for port in service.get("ports", []):
             if not isinstance(port, dict) or not port.get("published"):
                 raise LabError(f"{name}: port requires manual review.")
@@ -261,6 +284,17 @@ def start(row):
         previous_init_config = None
         previous_health_config = None
         init_services = set()
+
+        # Rocket.Chat: recognize initialization service.
+        if row["cve_id"] == "CVE-2021-22911":
+            services = config["services"]
+
+            if set(services) != {
+                "rocketchat", "mongo", "mongo-init-replica"
+            }:
+                raise LabError("Unexpected Rocket.Chat services.")
+
+            init_services = {"mongo-init-replica"}
 
         if row["cve_id"] == "CVE-2020-11978":
             services = config["services"]

@@ -24,3 +24,6 @@ selection_order,ranking,cve_id,product,attack_vector,score,vulhub_path,mode
 23,41,CVE-2020-11978,Apache Airflow,NETWORK,80.0,airflow/CVE-2020-11978,compose
 24,19,CVE-2022-24706,Apache CouchDB,NETWORK,85.0,couchdb/CVE-2022-24706,compose
 25,38,CVE-2023-27524,Apache Superset,NETWORK,81.67,superset/CVE-2023-27524,compose
+26,71,CVE-2023-23752,Joomla,NETWORK,70.0,joomla/CVE-2023-23752,compose
+27,28,CVE-2024-27198,TeamCity,NETWORK,85.0,teamcity/CVE-2024-27198,compose
+29,69,CVE-2021-22911,Rocket.Chat,NETWORK,70.0,rocketchat/CVE-2021-22911,compose

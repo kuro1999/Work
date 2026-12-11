@@ -433,5 +433,65 @@
         "pattern": "^\\s*(\\d+\\.\\d+\\.\\d+)\\s*$"
       }
     ]
+  },
+  "CVE-2023-23752": {
+    "attempts": 60,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 8080,
+        "path": "/",
+        "status": 200
+      },
+      {
+        "kind": "http",
+        "port": 8080,
+        "path": "/administrator/index.php",
+        "status": 200
+      }
+    ],
+    "versions": [
+      {
+        "probe": "joomla",
+        "expected": "4.2.7",
+        "pattern": "^\\s*(\\d+\\.\\d+\\.\\d+)\\s*$"
+      }
+    ]
+  },
+  "CVE-2024-27198": {
+    "attempts": 60,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 8111,
+        "path": "/login.html",
+        "status": 200
+      }
+    ],
+    "versions": [
+      {
+        "probe": "teamcity",
+        "expected": "2023.11.3",
+        "pattern": "TeamCity version:\\s*(\\d+\\.\\d+\\.\\d+)\\b"
+      }
+    ]
+  },
+  "CVE-2021-22911": {
+    "attempts": 60,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 3000,
+        "path": "/",
+        "status": 200
+      }
+    ],
+    "versions": [
+      {
+        "probe": "rocketchat",
+        "expected": "3.12.1",
+        "pattern": "Rocket\\.Chat Version:\\s*(\\d+\\.\\d+\\.\\d+)\\b"
+      }
+    ]
   }
 }

@@ -10,6 +10,9 @@ from launcher_support import LabError
 
 # Reviewed read-only commands. Profiles can select a probe, not supply arbitrary commands.
 VERSION_PROBES = {
+    "rocketchat": ("logs", "rocketchat"),
+    "teamcity": ("logs", "web"),
+    "joomla": ('exec', 'web', 'php', '-r', 'echo (string) simplexml_load_file("/var/www/html/administrator/manifests/files/joomla.xml")->version, PHP_EOL;'),
     "superset": ("exec", "web", "python", "-c",
                  "from importlib.metadata import version; print(version('apache-superset'))"),
     "airflow": ("exec", "airflow-webserver", "airflow", "version"),
