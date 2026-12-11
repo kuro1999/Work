@@ -16,6 +16,14 @@
       "base_tag": "vulhub/httpd:2.4.49",
       "base_digest": "sha256:a6c32432b1ed40818488e238769e962a4151ef3b74b54416d9d5d396ba8cab5f",
       "local_image": "cve2patch-local/httpd:2.4.49-managed"
+    },
+    "CVE-2019-5418": {
+      "service": "web",
+      "dockerfile": "Dockerfile",
+      "dockerfile_sha256": "e6740de4e4e97a390fbbcc88607a195ec4dbceedeab292fd5991cbd22602d17d",
+      "base_tag": "vulhub/rails:5.2.2",
+      "base_digest": "sha256:1d92877483644538a00b11c8daf4e4ef3b3ea1058b17f55ac8c09bad3606de51",
+      "local_image": "cve2patch-local/rails:5.2.2-managed"
     }
   },
   "reviewed_mounts": {

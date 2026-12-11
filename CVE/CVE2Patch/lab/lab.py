@@ -181,12 +181,16 @@ def record(row, data):
     write_json(path, data)
 
 
-def store_config(row, config, legacy, previous_runtime_config=None):
+def store_config(row, config, legacy, previous_runtime_config=None, previous_init_config=None, previous_health_config=None):
     path = results(row) / "compose.generated.json"
     if path.exists():
         old = json.loads(path.read_text())
         if old != config:
-            if previous_runtime_config is not None and old == previous_runtime_config:
+            if previous_health_config is not None and old == previous_health_config:
+                backup = path.with_name("compose.pre-health-fix.json")
+            elif previous_init_config is not None and old == previous_init_config:
+                backup = path.with_name("compose.pre-init-order.json")
+            elif previous_runtime_config is not None and old == previous_runtime_config:
                 backup = path.with_name("compose.v1.2.json")
             elif legacy is not None and old == legacy:
                 backup = path.with_name("compose.v1.json")
@@ -254,6 +258,58 @@ def start(row):
         runtime_options = reviewed_runtime_options(row, config, CONFIG.get("reviewed_runtime_options", {}))
         data["reviewed_runtime_options"] = runtime_options
         previous_runtime_config = before_runtime if runtime_options else None
+        previous_init_config = None
+        previous_health_config = None
+        init_services = set()
+
+        if row["cve_id"] == "CVE-2020-11978":
+            services = config["services"]
+            initializer = services.get("airflow-init", {})
+
+            if initializer.get("command") != ["initdb"]:
+                raise LabError("Unexpected initialization service.")
+
+            previous_init_config = json.loads(json.dumps(config))
+            init_services = {"airflow-init"}
+
+            for name in (
+                "airflow-webserver",
+                "airflow-scheduler",
+                "airflow-worker",
+                "flower"
+            ):
+                services[name].setdefault("depends_on", {})["airflow-init"] = {
+                    "condition": "service_completed_successfully",
+                    "required": True
+                }
+
+            previous_health_config = json.loads(json.dumps(config))
+
+            scheduler_probe = (
+                "import json, sys, urllib.request; "
+                "opener = urllib.request.build_opener(urllib.request.ProxyHandler({})); "
+                "d = json.load(opener.open('http://airflow-webserver:8080/health', timeout=5)); "
+                "sys.exit(0 if d['scheduler']['status'] == 'healthy' "
+                "and d['metadatabase']['status'] == 'healthy' else 1)"
+            )
+
+            worker_probe = (
+                "import socket, sys; "
+                "from airflow.executors.celery_executor import app; "
+                "node = 'celery@' + socket.gethostname(); "
+                "r = app.control.ping(destination=[node], timeout=5); "
+                "sys.exit(0 if any(x.get(node, {}).get('ok') == 'pong' "
+                "for x in r) else 1)"
+            )
+
+            services["airflow-scheduler"]["healthcheck"]["test"] = [
+                "CMD", "python", "-c", scheduler_probe
+            ]
+
+            services["airflow-worker"]["healthcheck"]["test"] = [
+                "CMD", "python", "-c", worker_probe
+            ]
+
         data["platform"] = platform
         for plan in plans:
             identities[plan["image"]] = build_image(plan, platform, run)
@@ -263,7 +319,7 @@ def start(row):
                 identities[image] = ensure_image(image, platform)
         data["images"] = {image: info["repo_digests"] for image, info in identities.items()}
         stage = "compose_config"
-        path = store_config(row, config, legacy, previous_runtime_config)
+        path = store_config(row, config, legacy, previous_runtime_config, previous_init_config, previous_health_config)
         data["compose_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
         stage = "container_start"
         attempted_up = True
@@ -280,8 +336,38 @@ def start(row):
         running = compose(row, path, "ps", "--status", "running", "--services",
                           capture=True, timeout=15, noninteractive=True).splitlines()
         data["running_services_after_health"] = running
-        if set(running) != set(config["services"]):
-            raise LabError("A service is not running after application checks.", "application_health_failed")
+        if set(running) != set(config["services"]) - init_services:
+            raise LabError("A required service is not running.", "application_health_failed")
+
+        if init_services:
+            output = compose(
+                row, path, "ps", "-a", "--format", "json",
+                capture=True, timeout=15, noninteractive=True
+            ).strip()
+
+            if output.startswith("["):
+                states = json.loads(output)
+            else:
+                states = [
+                    json.loads(line)
+                    for line in output.splitlines()
+                    if line.strip()
+                ]
+
+            completed = {
+                item["Service"]
+                for item in states
+                if item.get("State") == "exited"
+                and item.get("ExitCode") == 0
+            }
+
+            if not init_services.issubset(completed):
+                raise LabError(
+                    "Initialization did not complete successfully.",
+                    "application_health_failed"
+                )
+
+            data["completed_init_services"] = sorted(init_services)
         data.update(state=state, stage="complete")
     except (LabError, ValueError, OSError, KeyboardInterrupt) as exc:
         state = getattr(exc, "state", "interrupted" if isinstance(exc, KeyboardInterrupt) else "command_failed")
@@ -292,6 +378,21 @@ def start(row):
         data.update(state=state, stage=stage, error=str(exc) or "Interrupted by user")
         # Capture diagnostics and clean up only a project started by this attempt.
         if attempted_up and path is not None:
+            try:
+                ids = compose(
+                    row, path, "ps", "-a", "-q",
+                    capture=True, timeout=15,
+                    noninteractive=True
+                ).split()
+
+                if ids:
+                    data["docker_health_diagnostics"] = run(
+                        "sudo", "-n", "docker", "inspect",
+                        "--format", "{{.Name}} {{json .State.Health}}",
+                        *ids, capture=True, timeout=20
+                    )
+            except (LabError, OSError) as exc:
+                data["health_diagnostics_error"] = str(exc)
             try:
                 logs = compose(row, path, "logs", "--no-color", "--tail", "50", capture=True, timeout=15, noninteractive=True)
                 data["container_logs_tail"] = logs[-16000:]

@@ -337,5 +337,101 @@
         "pattern": "^\\s*([\\d.]+)\\s*$"
       }
     ]
+  },
+  "CVE-2019-5418": {
+    "attempts": 12,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 3000,
+        "path": "/robots",
+        "status": 200
+      }
+    ],
+    "versions": [
+      {
+        "probe": "rails",
+        "expected": "5.2.2",
+        "pattern": "^Rails\\s+([\\d.]+)\\s*$"
+      }
+    ]
+  },
+  "CVE-2020-17519": {
+    "attempts": 30,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 8081,
+        "path": "/",
+        "status": 200
+      },
+      {
+        "kind": "tcp",
+        "port": 6123
+      }
+    ],
+    "versions": [
+      {
+        "probe": "flink",
+        "expected": "1.11.2",
+        "pattern": "Version:\\s*([\\d.]+)"
+      }
+    ]
+  },
+  "CVE-2020-11978": {
+    "attempts": 40,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 8080,
+        "path": "/health",
+        "status": 200
+      },
+      {
+        "kind": "tcp",
+        "port": 5555
+      }
+    ],
+    "versions": [
+      {
+        "probe": "airflow",
+        "expected": "1.10.10",
+        "pattern": "^\\s*(\\d+\\.\\d+\\.\\d+)\\s*$"
+      }
+    ]
+  },
+  "CVE-2022-24706": {
+    "attempts": 30,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 5984,
+        "path": "/",
+        "status": 200,
+        "json_fields": {
+          "couchdb": "Welcome",
+          "version": "3.2.1"
+        }
+      }
+    ],
+    "versions": []
+  },
+  "CVE-2023-27524": {
+    "attempts": 60,
+    "readiness": [
+      {
+        "kind": "http",
+        "port": 8088,
+        "path": "/health",
+        "status": 200
+      }
+    ],
+    "versions": [
+      {
+        "probe": "superset",
+        "expected": "2.0.1",
+        "pattern": "^\\s*(\\d+\\.\\d+\\.\\d+)\\s*$"
+      }
+    ]
   }
 }

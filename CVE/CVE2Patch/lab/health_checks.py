@@ -10,6 +10,11 @@ from launcher_support import LabError
 
 # Reviewed read-only commands. Profiles can select a probe, not supply arbitrary commands.
 VERSION_PROBES = {
+    "superset": ("exec", "web", "python", "-c",
+                 "from importlib.metadata import version; print(version('apache-superset'))"),
+    "airflow": ("exec", "airflow-webserver", "airflow", "version"),
+    "flink": ("exec", "flink", "/opt/flink/bin/flink", "--version"),
+    "rails": ("exec", "web", "rails", "--version"),
     "vite": ("logs", "web"),
     "httpd": ("exec", "apache", "httpd", "-v"),
     "webmin": ("exec", "web", "cat", "/usr/share/webmin/version"),
