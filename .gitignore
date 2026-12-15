@@ -27,7 +27,4 @@
 !/CVE/CVE2Patch/collection/CVE2Patch_development_characterization_final.csv
 !/CVE/CVE2Patch/collection/CVE2Patch_manual_review_sources_v2.csv
 !/CVE/CVE2Patch/collection/CVE2Patch_30_CVE_MITRE.csv
-!/.opencode/agents/*
-!/evaluation/*
-!AGENTS.md
-!opencode.jsonc
+!/CVE/CVE2Patch/collection/CVE2Patch_development_30_CVE_MITRE_finale.csv
