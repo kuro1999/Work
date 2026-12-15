@@ -1,0 +1,47 @@
+
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "lab-reviewer",
+  "permissions": [
+    {
+      "action": "*",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "AGENTS.md",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "CVE/CVE2Patch/README.md",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "evaluation/protocol/*",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "evaluation/schemas/*",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "evaluation/reports/*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "evaluation/reports/*",
+      "effect": "ask"
+    },
+    {
+      "action": "question",
+      "resource": "*",
+      "effect": "allow"
+    }
+  ]
+}
