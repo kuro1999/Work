@@ -11,13 +11,13 @@ The current development phase focuses on laboratory
 configuration, documentation, experimental methodology
 and defensive validation.
 
+
 ## Project structure
 
-- CVE/CVE2Patch/collection/: Information collection.
-- CVE/CVE2Patch/cve_characterizer/: CVE characterization.
-- CVE/CVE2Patch/lab/: Laboratory resources.
-- CVE/CVE2Patch/output/: Existing project outputs.
-- CVE/CVE2Patch/sensor_selector/: Sensor characterization.
+- CVE/CVE2Patch/collection/: Experimental trace collection.
+- CVE/CVE2Patch/cve_characterizer/: Documentary CVE characterization.
+- CVE/CVE2Patch/lab/: Deterministic reference laboratory.
+- CVE/CVE2Patch/output/: Existing project datasets.
 - evaluation/protocol/: Experimental methodology.
 - evaluation/schemas/: Input and output specifications.
 - evaluation/reports/: Non-confidential reports.

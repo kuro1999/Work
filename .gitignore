@@ -36,3 +36,6 @@
 !opencode.jsonc
 !/evaluation/protocol/*
 !/evaluation/schemas/*
+
+!/model_routing/README.md
+!/model_routing/routing_policy.json

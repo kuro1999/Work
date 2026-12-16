@@ -1,0 +1,22 @@
+{
+  "version": "0.1.0",
+  "mode": "manual_recommendation",
+  "max_escalations": 2,
+  "tiers": [
+    {"id": "free", "model": "DeepSeek V4.1 Flash 1214 Free", "model_ref": null},
+    {"id": "light", "model": "GPT-6 Luna", "model_ref": null},
+    {"id": "standard", "model": "GPT-6.2 Sol", "model_ref": null},
+    {"id": "advanced", "model": "GPT-6.3 Astra", "model_ref": null}
+  ],
+  "task_tiers": {
+    "format": "free",
+    "extract": "free",
+    "summarize": "free",
+    "document_review": "light",
+    "schema_review": "light",
+    "architecture": "standard",
+    "complex_review": "advanced"
+  },
+  "data_classes": ["public", "synthetic", "project_approved", "restricted"],
+  "scope": "Documentation, non-sensitive text processing, and benign design review only. No tool execution, deployment, vulnerability reproduction, or autonomous agent delegation."
+}
