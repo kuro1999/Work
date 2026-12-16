@@ -59,6 +59,7 @@ if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; t
   sudo curl -fsSL "https://download.docker.com/linux/${ID}/gpg" -o /etc/apt/keyrings/docker.asc
   sudo chmod a+r /etc/apt/keyrings/docker.asc
   echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${ID} ${UBUNTU_CODENAME:-$VERSION_CODENAME} stable" | sudo tee /etc/apt/sources.list.d/cve2patch-docker.list >/dev/null
+  sudo chmod 0644 /etc/apt/sources.list.d/cve2patch-docker.list
   sudo apt-get update
   if ! command -v docker >/dev/null; then
     dv="$(apt_version docker-ce "$DVER")"; cv="$(apt_version docker-ce-cli "$DVER")"; cpv="$(apt_version docker-compose-plugin "$CVER")"
@@ -77,6 +78,7 @@ if ! command -v falco >/dev/null; then
   gpg --batch --yes --dearmor --output "$key.gpg" "$key"
   sudo install -m 0644 "$key.gpg" /usr/share/keyrings/cve2patch-falco.gpg
   echo 'deb [signed-by=/usr/share/keyrings/cve2patch-falco.gpg] https://download.falco.org/packages/deb stable main' | sudo tee /etc/apt/sources.list.d/cve2patch-falco.list >/dev/null
+  sudo chmod 0644 /etc/apt/sources.list.d/cve2patch-falco.list
   sudo apt-get update
   fv="$(apt_version falco "$FVER")"
   sudo env FALCO_DRIVER_CHOICE=modern_ebpf FALCOCTL_ENABLED=no apt-get install -y "falco=$fv"
