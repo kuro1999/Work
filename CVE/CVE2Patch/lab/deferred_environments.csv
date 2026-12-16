@@ -1,0 +1,3 @@
+selection_order,ranking,cve_id,product,score,status,reason
+28,75,CVE-2019-9053,CMS Made Simple,65.0,installation_required,Application installer present but CMS not installed
+30,40,CVE-2019-11043,PHP-FPM,80.0,mount_review_required,Directory bind mounts not supported by current launcher security policy
