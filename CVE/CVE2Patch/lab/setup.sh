@@ -1,35 +1,3 @@
-#!/usr/bin/env bash
-# Run as the normal user in a dedicated Ubuntu/Debian lab VM.
-set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")"
-MODE="${1:-install}"
-[[ "$MODE" == install || "$MODE" == --check ]] || { echo "Usage: bash lab/setup.sh [--check]" >&2; exit 2; }
-fail() { echo "ERROR: $*" >&2; exit 1; }
-[[ $EUID != 0 ]] || fail "Run as your normal VM user, not as root."
-source /etc/os-release
-case "$ID:$VERSION_ID" in
-  ubuntu:26.04|ubuntu:24.04|debian:13) ;;
-  *) fail "Expected Ubuntu 26.04/24.04 or Debian 13 in a dedicated VM." ;;
-esac
-
-[[ "$(uname -m)" == x86_64 ]] || fail "Expected amd64 architecture."
-LAB_HOME="${CVE2PATCH_LAB_HOME:-$HOME/CVE2Patch-lab}"
-REPO="$LAB_HOME/vulhub"
-# Packages already present are never upgraded by this script.
-missing=()
-for pkg in ca-certificates curl gnupg git python3; do
-  if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -qx 'install ok installed'; then missing+=("$pkg"); fi
-done
-if (("${#missing[@]}")); then
-  [[ "$MODE" != --check ]] || fail "Missing packages: ${missing[*]}"
-  sudo apt-get update
-  sudo apt-get install -y "${missing[@]}"
-fi
-read -r SHA DVER CVER FVER < <(python3 -c 'import json; d=json.load(open("lab_config.json")); print(*(d[k] for k in ("vulhub_commit", "docker_version", "compose_version", "falco_version")))')
-version_of() {
-  case "$1" in
-    docker) docker --version | sed -E 's/^Docker version ([^,]+),.*/\1/' ;;
-    compose) docker compose version --short | sed 's/^v//' ;;
     falco) falco --version 2>/dev/null | awk '/^Falco version:/ && !found {print $3; found=1}' ;;
   esac
 }
@@ -59,6 +27,7 @@ if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; t
   sudo curl -fsSL "https://download.docker.com/linux/${ID}/gpg" -o /etc/apt/keyrings/docker.asc
   sudo chmod a+r /etc/apt/keyrings/docker.asc
   echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${ID} ${UBUNTU_CODENAME:-$VERSION_CODENAME} stable" | sudo tee /etc/apt/sources.list.d/cve2patch-docker.list >/dev/null
+  sudo chmod 0644 /etc/apt/sources.list.d/cve2patch-docker.list
   sudo apt-get update
   if ! command -v docker >/dev/null; then
     dv="$(apt_version docker-ce "$DVER")"; cv="$(apt_version docker-ce-cli "$DVER")"; cpv="$(apt_version docker-compose-plugin "$CVER")"
@@ -77,6 +46,7 @@ if ! command -v falco >/dev/null; then
   gpg --batch --yes --dearmor --output "$key.gpg" "$key"
   sudo install -m 0644 "$key.gpg" /usr/share/keyrings/cve2patch-falco.gpg
   echo 'deb [signed-by=/usr/share/keyrings/cve2patch-falco.gpg] https://download.falco.org/packages/deb stable main' | sudo tee /etc/apt/sources.list.d/cve2patch-falco.list >/dev/null
+  sudo chmod 0644 /etc/apt/sources.list.d/cve2patch-falco.list
   sudo apt-get update
   fv="$(apt_version falco "$FVER")"
   sudo env FALCO_DRIVER_CHOICE=modern_ebpf FALCOCTL_ENABLED=no apt-get install -y "falco=$fv"
