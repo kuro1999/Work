@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run as the normal user in a dedicated Ubuntu lab VM.
+# Run as the normal user in a dedicated Ubuntu/Debian lab VM.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 MODE="${1:-install}"
@@ -7,7 +7,12 @@ MODE="${1:-install}"
 fail() { echo "ERROR: $*" >&2; exit 1; }
 [[ $EUID != 0 ]] || fail "Run as your normal VM user, not as root."
 source /etc/os-release
-[[ "$ID" == ubuntu && ( "$VERSION_ID" == 26.04 || "$VERSION_ID" == 24.04 ) && "$(uname -m)" == x86_64 ]] || fail "Expected Ubuntu 26.04/24.04 amd64 in a dedicated VM."
+case "$ID:$VERSION_ID" in
+  ubuntu:26.04|ubuntu:24.04|debian:13) ;;
+  *) fail "Expected Ubuntu 26.04/24.04 or Debian 13 in a dedicated VM." ;;
+esac
+
+[[ "$(uname -m)" == x86_64 ]] || fail "Expected amd64 architecture."
 LAB_HOME="${CVE2PATCH_LAB_HOME:-$HOME/CVE2Patch-lab}"
 REPO="$LAB_HOME/vulhub"
 # Packages already present are never upgraded by this script.
@@ -51,9 +56,9 @@ if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; t
     fi
   done
   sudo install -m 0755 -d /etc/apt/keyrings
-  sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  sudo curl -fsSL "https://download.docker.com/linux/${ID}/gpg" -o /etc/apt/keyrings/docker.asc
   sudo chmod a+r /etc/apt/keyrings/docker.asc
-  echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${UBUNTU_CODENAME:-$VERSION_CODENAME} stable" | sudo tee /etc/apt/sources.list.d/cve2patch-docker.list >/dev/null
+  echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/${ID} ${UBUNTU_CODENAME:-$VERSION_CODENAME} stable" | sudo tee /etc/apt/sources.list.d/cve2patch-docker.list >/dev/null
   sudo apt-get update
   if ! command -v docker >/dev/null; then
     dv="$(apt_version docker-ce "$DVER")"; cv="$(apt_version docker-ce-cli "$DVER")"; cpv="$(apt_version docker-compose-plugin "$CVER")"
