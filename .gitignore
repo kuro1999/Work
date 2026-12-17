@@ -39,3 +39,4 @@
 
 !/model_routing/README.md
 !/model_routing/routing_policy.json
+!/CVE/CVE2Patch/lab/exploit/*
