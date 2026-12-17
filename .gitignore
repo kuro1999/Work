@@ -41,3 +41,4 @@
 !/model_routing/routing_policy.json
 !/CVE/CVE2Patch/lab/exploit/*
 !/CVE/CVE2Patch/lab/exploit/risultati/*
+!/CVE/CVE2Patch/lab/exploit/risultati/cve-2021-43798/*
