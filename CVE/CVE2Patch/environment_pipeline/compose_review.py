@@ -31,6 +31,10 @@ SERVICE_FIELDS = {
     "depends_on", "read_only",
 }
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
+HEX256 = re.compile(r"[0-9a-f]{64}\Z")
+REQUEST_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+PIPELINE_REL = Path("CVE/CVE2Patch/environment_pipeline")
+READY_SCOPE = "non_invasive_local_application_readiness_only"
 
 
 def small_regular(path):
@@ -179,6 +183,106 @@ def review_health_profile(profile, normalized):
     return "schema_and_bindings_ok"
 
 
+def unique_json(raw):
+    def pairs(items):
+        value = {}
+        for key, item in items:
+            if key in value:
+                raise ValueError("Duplicate JSON key.")
+            value[key] = item
+        return value
+    return json.loads(raw, object_pairs_hook=pairs)
+
+
+def bind_request(candidate, request_path, candidate_hash):
+    """Bind an offline review to one exact request in its design workspace."""
+    candidate, request_path = candidate.absolute(), request_path.absolute()
+    pipeline = candidate.parent.parent
+    if len(pipeline.parents) < 3:
+        raise ValueError("Unexpected workspace path.")
+    root = pipeline.parents[2]
+    if (not re.fullmatch(r"CVE2Patch-agent-test\.[A-Za-z0-9]+", root.name)
+            or pipeline != root / PIPELINE_REL
+            or candidate != pipeline / "generated/compose.yaml"
+            or request_path != pipeline / "generated/deployment_request.json"
+            or candidate.resolve(strict=True) != candidate
+            or request_path.resolve(strict=True) != request_path):
+        raise ValueError("Request and candidate must be canonical files in the same design workspace.")
+    raw = small_regular(request_path)
+    req = unique_json(raw)
+    fixed = {"schema_version": 1, "status": "pending_operator_review",
+             "scope": "supported_application_design_review",
+             "candidate": (PIPELINE_REL / "generated/compose.yaml").as_posix(),
+             "validation": "not_executed", "deployment": "not_executed",
+             "candidate_sha256": candidate_hash}
+    extra = {"request_id", "requested_at_utc"}
+    if (not isinstance(req, dict) or set(req) != set(fixed) | extra
+            or any(type(req.get(k)) is not type(v) or req[k] != v for k, v in fixed.items())
+            or not isinstance(req["request_id"], str) or not REQUEST_ID.fullmatch(req["request_id"])
+            or not isinstance(req["requested_at_utc"], str)
+            or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z", req["requested_at_utc"])):
+        raise ValueError("Request schema or candidate hash mismatch.")
+    return root, {"request_id": req["request_id"],
+                  "request_sha256": hashlib.sha256(raw).hexdigest(),
+                  "candidate_sha256": candidate_hash}
+
+
+def summarize_operator_result(path, root, binding):
+    """Accept only existing, explicitly supplied local readiness evidence.
+
+    Hashes link records; they do not prove the provenance or truth of a report.
+    Never execute or relay commands, credentials, raw logs or arbitrary text.
+    """
+    path = path.absolute()
+    if path.resolve(strict=True) != path or path.is_relative_to(root):
+        raise ValueError("The result must be supplied by the operator outside the agent workspace.")
+    raw = small_regular(path)
+    receipt = unique_json(raw)
+    if (not isinstance(receipt, dict) or receipt.get("validation_scope") != READY_SCOPE
+            or any(receipt.get(k) != v for k, v in binding.items())):
+        raise ValueError("Operator result does not match the request, candidate and readiness scope.")
+    health = receipt.get("health")
+    if not isinstance(health, dict) or health.get("state") not in ("ok", "failed", "not_executed", "not_configured"):
+        raise ValueError("Missing or invalid reported health state.")
+    state = health["state"]
+    checks = health.get("checks", [])
+    attempts = health.get("attempts")
+    if not isinstance(checks, list) or len(checks) > 100 or not all(isinstance(item, dict) for item in checks):
+        raise ValueError("Invalid check records.")
+    if attempts is not None and (type(attempts) is not int or not 1 <= attempts <= 60):
+        raise ValueError("Invalid attempt count.")
+    if state == "ok" and (receipt.get("state") != "application_health_ok" or not checks or attempts is None):
+        raise ValueError("Reported success lacks consistent check evidence.")
+    if receipt.get("state") == "application_health_ok" and state != "ok":
+        raise ValueError("Inconsistent reported health result.")
+    cleanup = receipt.get("cleanup")
+    if cleanup not in ("container_and_network_removed_volume_retained", "review_required"):
+        cleanup = "not_reported"
+    return {
+        **binding,
+        "validation_scope": READY_SCOPE,
+        "source": "operator_supplied_result",
+        "source_sha256": hashlib.sha256(raw).hexdigest(),
+        "verification": "request_and_candidate_hashes_match; reported outcome not independently repeated",
+        "health": {"state": state, "attempts": attempts, "checks_recorded": len(checks)},
+        "cleanup": cleanup,
+        "deployment_by_reviewer": "not_executed",
+        "vulnerability_validation": "not_assessed",
+    }
+
+
+def publish(root, name, result):
+    if name not in ("review_result.json", "deployment_result.json"):
+        raise ValueError("Invalid result name.")
+    target = root / PIPELINE_REL / name
+    if target.parent.resolve(strict=True) != target.parent:
+        raise ValueError("Noncanonical output directory.")
+    # Exclusive creation: never overwrite existing experimental evidence.
+    with target.open("x", encoding="utf-8") as stream:
+        json.dump(result, stream, indent=2)
+        stream.write("\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path)
@@ -186,7 +290,13 @@ def main():
                         help="A maintained application image independently reviewed by the operator; no automatic support verification.")
     parser.add_argument("--health-profile", type=Path,
                         help="One independently matched application readiness profile, not the full reference dataset.")
+    parser.add_argument("--request", type=Path, help="Bind to an existing design review request.")
+    parser.add_argument("--operator-result", type=Path,
+                        help="Existing operator-supplied non-invasive readiness receipt outside the workspace (never executes a test).")
+    parser.add_argument("--publish", action="store_true", help="Publish the review or existing receipt summary to the fixed agent-readable result file; requires --request.")
     args = parser.parse_args()
+    if (args.operator_result or args.publish) and not args.request:
+        parser.error("--operator-result and --publish require --request.")
     try:
         raw = small_regular(args.candidate)
         config = yaml.load(raw, Loader=UniqueLoader)
@@ -204,6 +314,15 @@ def main():
             "authorization": "requires_independent_operator_review",
             "limitations": "Offline subset review, not proof of safety, support, or runtime behavior.",
         }
+        if args.request:
+            root, binding = bind_request(args.candidate, args.request, result["candidate_sha256"])
+            result.update(binding)
+            output_name = "review_result.json"
+            if args.operator_result:
+                result = summarize_operator_result(args.operator_result, root, binding)
+                output_name = "deployment_result.json"
+            if args.publish:
+                publish(root, output_name, result)
         print(json.dumps(result, indent=2))
     except (OSError, ValueError, TypeError, RecursionError, yaml.YAMLError):
         print("Review failed: invalid file, input or local profile; no execution.", file=sys.stderr)

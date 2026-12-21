@@ -69,6 +69,8 @@ def init_workspace(home, brief, plugin_bytes):
         ("read", GENERATED_REL.as_posix()),
         ("read", GENERATED_REL.as_posix() + "/"),
         ("read", GENERATED_REL.as_posix() + "/*"),
+        ("read", (GENERATED_REL.parent / "review_result.json").as_posix()),
+        ("read", (GENERATED_REL.parent / "deployment_result.json").as_posix()),
         ("edit", GENERATED_REL.as_posix() + "/*"),
         ("question", "*"),
         ("request_environment_review", "*"),
@@ -100,6 +102,12 @@ def init_workspace(home, brief, plugin_bytes):
         "Non dichiarare un test passato: stato not_executed fino a evidenza indipendente.",
         "Dopo aver salvato compose.yaml, invoca request_environment_review per la revisione.",
         "La richiesta non autorizza e non effettua alcun deployment.", "",
+        "Leggi review_result.json e deployment_result.json nella directory environment_pipeline",
+        "solo quando l'operatore comunica che sono disponibili. Non scrivere questi file.",
+        "Confronta request_id, request_sha256 (se disponibile) e candidate_sha256 con la richiesta.",
+        "Una revisione strutturale non dimostra l'avvio; un controllo di salute non dimostra",
+        "la riproduzione di una vulnerabilità. Riporta soltanto lo stato documentato,",
+        "la provenienza dall'operatore e le verifiche mancanti; non dichiarare controlli eseguiti da te.", "",
         "Rispondere in italiano.", "",
     ]
     (root / AGENT_PATH).write_text("\n".join(lines), encoding="utf-8")
