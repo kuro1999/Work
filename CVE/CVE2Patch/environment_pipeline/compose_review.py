@@ -301,6 +301,37 @@ def bind_request(candidate, request_path, candidate_hash):
         "candidate_sha256": candidate_hash,
     }
 
+def normalize_container_health_report(report):
+    if not isinstance(report, dict):
+        raise ValueError("Invalid container health report.")
+
+    status = report.get("Status")
+    if status not in ("healthy", "unhealthy"):
+        raise ValueError("Health result not conclusive.")
+
+    logs = report.get("Log", [])
+    if not isinstance(logs, list) or not 1 <= len(logs) <= 100:
+        raise ValueError("Missing or invalid health observations.")
+
+    checks = []
+
+    for item in logs:
+        if (
+            not isinstance(item, dict)
+            or type(item.get("ExitCode")) is not int
+        ):
+            raise ValueError("Invalid health observation.")
+
+        checks.append({"exit_code": item["ExitCode"]})
+
+    if (checks[-1]["exit_code"] == 0) != (status == "healthy"):
+        raise ValueError("Inconsistent health status.")
+
+    return {
+        "evidence_type": "container_health",
+        "state": "ok" if status == "healthy" else "failed",
+        "checks": checks,
+    }
 
 def summarize_operator_result(path, root, binding):
     """Accept only existing, explicitly supplied local readiness evidence.
@@ -323,7 +354,15 @@ def summarize_operator_result(path, root, binding):
         raise ValueError(
             "Operator result does not match the request, candidate and readiness scope."
         )
-    health = receipt.get("health")
+    if "container_health_report" in receipt:
+        if "health" in receipt:
+            raise ValueError("Ambiguous health evidence.")
+
+        health = normalize_container_health_report(
+            receipt["container_health_report"]
+        )
+    else:
+        health = receipt.get("health")
     if not isinstance(health, dict) or health.get("state") not in (
         "ok",
         "failed",
@@ -418,7 +457,7 @@ def publish(root, name, result):
         stream.write("\n")
 
 
-def main():
+def main(argv=None, *, emit=True):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path)
     parser.add_argument(
@@ -445,7 +484,7 @@ def main():
         action="store_true",
         help="Publish the review or existing receipt summary to the fixed agent-readable result file; requires --request.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if (args.operator_result or args.publish) and not args.request:
         parser.error("--operator-result and --publish require --request.")
     try:
@@ -489,7 +528,8 @@ def main():
                 output_name = "deployment_result.json"
             if args.publish:
                 publish(root, output_name, result)
-        print(json.dumps(result, indent=2))
+        if emit:
+            print(json.dumps(result, indent=2))
     except (OSError, ValueError, TypeError, RecursionError, yaml.YAMLError):
         print(
             "Review failed: invalid file, input or local profile; no execution.",

@@ -1,0 +1,179 @@
+"""Operator workflow: read-only coordination of reviewed designs."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+from compose_review import main as review_main
+
+from compose_review import (
+    PIPELINE_REL,
+    bind_request,
+    small_regular,
+    unique_json,
+)
+
+
+def load_result(path, binding):
+    if not path.exists():
+        return None
+
+    if path.resolve(strict=True) != path:
+        raise ValueError("Noncanonical result path.")
+
+    data = unique_json(small_regular(path))
+
+    if not isinstance(data, dict):
+        raise ValueError("Invalid result.")
+
+    if any(data.get(k) != v for k, v in binding.items()):
+        raise ValueError("Result does not match request.")
+
+    return data
+
+
+def workflow_status(workspace):
+    pipeline = workspace.resolve(strict=True) / PIPELINE_REL
+    generated = pipeline / "generated"
+
+    candidate = generated / "compose.yaml"
+    request = generated / "deployment_request.json"
+
+    candidate_hash = hashlib.sha256(
+        small_regular(candidate)
+    ).hexdigest()
+
+    _, binding = bind_request(
+        candidate, request, candidate_hash
+    )
+
+    review = load_result(
+        pipeline / "review_result.json", binding
+    )
+
+    evidence = load_result(
+        pipeline / "deployment_result.json", binding
+    )
+
+    structural = (
+        review.get("structural_review", "unknown")
+        if review else "not_executed"
+    )
+
+    health = "not_reported"
+
+    if evidence:
+        if evidence.get("source") != "operator_supplied_result":
+            raise ValueError("Invalid evidence source.")
+
+        health = evidence.get("health", {}).get(
+            "state", "unknown"
+        )
+
+        if health not in (
+            "ok", "failed", "not_configured", "not_executed"
+        ):
+            raise ValueError("Invalid reported health state.")
+
+    return {
+        **binding,
+        "structural_review": structural,
+        "approval": "requires_independent_operator_review",
+        "setup": "operator_reported" if evidence else "not_reported",
+        "health": health,
+        "execution_by_workflow": "not_executed",
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        "--workspace",
+        required=True,
+        type=Path
+    )
+
+    actions = parser.add_mutually_exclusive_group()
+
+    actions.add_argument(
+        "--review",
+        action="store_true"
+    )
+
+    actions.add_argument(
+        "--operator-result",
+        type=Path,
+        help="Import an existing operator receipt."
+    )
+
+    parser.add_argument(
+        "--operator-reviewed-image",
+        action="append",
+        default=[]
+    )
+
+    parser.add_argument(
+        "--health-profile",
+        type=Path
+    )
+
+    args = parser.parse_args()
+
+    try:
+        if args.review or args.operator_result:
+            pipeline = (
+                args.workspace.resolve(strict=True)
+                / PIPELINE_REL
+            )
+
+            generated = pipeline / "generated"
+
+            output_name = (
+                "deployment_result.json"
+                if args.operator_result
+                else "review_result.json"
+            )
+
+            if (pipeline / output_name).exists():
+                raise ValueError(
+                    f"{output_name} already published."
+                )
+
+            review_args = [
+                str(generated / "compose.yaml"),
+                "--request",
+                str(generated / "deployment_request.json"),
+                "--publish",
+            ]
+
+            for image in args.operator_reviewed_image:
+                review_args.extend([
+                    "--operator-reviewed-image",
+                    image
+                ])
+
+            if args.health_profile:
+                review_args.extend([
+                    "--health-profile",
+                    str(args.health_profile)
+                ])
+
+            if args.operator_result:
+                review_args.extend([
+                    "--operator-result",
+                    str(args.operator_result)
+                ])
+
+            if review_main(review_args, emit=False) != 0:
+                parser.exit(1, "Workflow operation failed.\n")
+
+        result = workflow_status(args.workspace)
+        print(json.dumps(result, indent=2))
+
+    except (OSError, ValueError, TypeError) as exc:
+        parser.exit(1, f"ERROR: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()
