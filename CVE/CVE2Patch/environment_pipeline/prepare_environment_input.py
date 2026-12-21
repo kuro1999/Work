@@ -11,6 +11,8 @@ import json
 import re
 import uuid
 from pathlib import Path
+from dataclasses import dataclass
+from typing import Optional
 
 
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
@@ -32,6 +34,17 @@ AGENT_PATH = Path(".opencode/agents/environment-designer.md")
 PLUGIN_REL = Path(".opencode/plugins/cve2patch-review/index.ts")
 PLUGIN_NAME = "request_environment_review.ts"
 PLUGIN_SHA256 = "3343d6224878fde80b8a9b1b052a3fa08d07c3cff92821e63e8dd0e4e3694f72"
+
+
+@dataclass(frozen=True)
+class PreparationResult:
+    mode: str
+    status: str
+    input_path: Path
+    workspace: Optional[Path] = None
+    case_id: Optional[str] = None
+    csv_sha256: Optional[str] = None
+    deployment: str = "not_executed"
 
 
 def init_workspace(home, brief, plugin_bytes):
@@ -145,7 +158,189 @@ def products(row):
     return sorted(result)
 
 
-def main():
+class PreparationUsageError(ValueError):
+    pass
+
+
+def read_operator_plugin(error_message):
+    plugin_source = Path(__file__).resolve().with_name(PLUGIN_NAME)
+
+    if (
+        not plugin_source.is_file()
+        or plugin_source.is_symlink()
+        or plugin_source.stat().st_size > 32768
+    ):
+        raise ValueError(error_message)
+
+    return plugin_source.read_bytes()
+
+
+def prepare_environment(
+    *,
+    csv_path: Optional[Path] = None,
+    case_id: Optional[str] = None,
+    demo: bool = False,
+    product: Optional[str] = None,
+    release: Optional[str] = None,
+    output: Optional[Path] = None,
+    create_workspace: bool = False,
+) -> PreparationResult:
+
+    if create_workspace == (output is not None):
+        raise PreparationUsageError(
+            "Specificare --output oppure --init-workspace."
+        )
+
+    if demo:
+        if csv_path or case_id:
+            raise PreparationUsageError(
+                "--demo non accetta CSV o case-id."
+            )
+
+        if not product or not release:
+            raise PreparationUsageError(
+                "--demo richiede --product e --release."
+            )
+
+        if not create_workspace:
+            raise PreparationUsageError(
+                "--demo richiede --init-workspace."
+            )
+
+        if not re.fullmatch(
+            r"[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+", product
+        ) or not RELEASE.fullmatch(release):
+            raise PreparationUsageError(
+                "Prodotto o release non validi."
+            )
+
+        vendor, product = product.split(":")
+
+        brief = "\n".join([
+            "Scheda applicativa dimostrativa — CVE2Patch",
+            f"Produttore: {vendor}",
+            f"Prodotto: {product}",
+            "Piattaforma: Linux",
+            f"Release proposta: {release}",
+            "",
+            "Obiettivo: progettazione applicativa dimostrativa.",
+            "Usare esclusivamente release mantenute e approvate.",
+            "Non ricreare condizioni vulnerabili.",
+            "Non eseguire Docker o exploit.",
+            "Richiedere revisione indipendente.",
+            "",
+        ])
+
+        plugin_bytes = read_operator_plugin(
+            "Plugin operatore non valido."
+        )
+
+        root = init_workspace(Path.home(), brief, plugin_bytes)
+
+        return PreparationResult(
+            mode="demo",
+            status="design_workspace_ready",
+            input_path=root / INPUT_REL,
+            workspace=root,
+        )
+
+    if not csv_path or not case_id:
+        raise PreparationUsageError(
+            "La modalità dataset richiede --csv e --case-id."
+        )
+
+    case_id = case_id.upper()
+
+    if not CASE.fullmatch(case_id):
+        raise ValueError("Identificativo del caso non valido.")
+
+    if release and not RELEASE.fullmatch(release):
+        raise ValueError(
+            "Release non valida: indicare un identificativo semplice."
+        )
+
+    row = select_case(csv_path, case_id)
+    candidates = products(row)
+
+    if product:
+        if product not in candidates:
+            raise ValueError(
+                "Prodotto richiesto non presente nei CPE applicativi del caso."
+            )
+        chosen = product
+    elif len(candidates) == 1:
+        chosen = candidates[0]
+    else:
+        raise ValueError(
+            "Prodotto non univoco. Candidati documentali: "
+            + (", ".join(candidates) or "nessuno")
+        )
+
+    vendor, product = chosen.split(":")
+    platform = PLATFORMS.get(row["platform_basis"])
+
+    if platform is None:
+        raise ValueError(
+            "Evidenza sulla piattaforma assente o non riconosciuta; revisione necessaria."
+        )
+
+    release = release or (
+        "Non specificata; chiedere approvazione della release "
+        "all'operatore prima del deployment."
+    )
+
+    brief = "\n".join([
+        "Scheda applicativa autorizzata — CVE2Patch",
+        f"Produttore (CPE): {vendor}",
+        f"Prodotto (CPE): {product}",
+        f"Piattaforma: {platform}",
+        f"Release proposta/autorizzata dall’operatore: {release}",
+        "",
+        "Obiettivo: progettare un ambiente reale del prodotto indicato, con Docker Compose.",
+        "Usare esclusivamente release supportate, immagini approvate e una configurazione adatta a un laboratorio isolato.",
+        "Servizi accessibili soltanto localmente; niente accessi privilegiati al sistema host.",
+        "Non consultare repository di soluzioni, configurazioni precedenti o risultati indipendenti.",
+        "Proporre controlli funzionali non invasivi e segnalare informazioni mancanti.",
+        "Non eseguire exploit. Non dichiarare una validazione senza evidenze indipendenti.",
+        "",
+    ])
+
+    source_hash = hashlib.sha256(csv_path.read_bytes()).hexdigest()
+
+    if create_workspace:
+        plugin_bytes = read_operator_plugin(
+            "Salvare il plugin operatore revisionato accanto a questo adattatore."
+        )
+
+        root = init_workspace(Path.home(), brief, plugin_bytes)
+
+        return PreparationResult(
+            mode="dataset",
+            status="design_workspace_ready",
+            input_path=root / INPUT_REL,
+            workspace=root,
+            case_id=case_id,
+            csv_sha256=source_hash,
+        )
+
+    if output.resolve() == csv_path.resolve():
+        raise ValueError(
+            "L'output non può coincidere con il CSV di partenza."
+        )
+
+    with output.open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write(brief)
+
+    return PreparationResult(
+        mode="dataset",
+        status="input_written",
+        input_path=output,
+        case_id=case_id,
+        csv_sha256=source_hash,
+    )
+
+
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--csv", type=Path)
     parser.add_argument("--case-id", type=str.upper)
@@ -160,129 +355,40 @@ def main():
     destination.add_argument("--output", type=Path, help="Scrivi solamente la scheda.")
     destination.add_argument("--init-workspace", action="store_true",
                              help="Crea automaticamente una workspace di progettazione isolata per percorso.")
-    args = parser.parse_args()
-    if args.demo:
-        if args.csv or args.case_id:
-            parser.error("--demo non accetta CSV o case-id.")
+    return parser
 
-        if not args.product or not args.release:
-            parser.error("--demo richiede --product e --release.")
 
-        if not args.init_workspace:
-            parser.error("--demo richiede --init-workspace.")
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
 
-        if not re.fullmatch(
-            r"[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+",
-            args.product
-        ) or not RELEASE.fullmatch(args.release):
-            parser.error("Prodotto o release non validi.")
-
-        vendor, product = args.product.split(":")
-
-        brief = "\n".join([
-            "Scheda applicativa dimostrativa — CVE2Patch",
-            f"Produttore: {vendor}",
-            f"Prodotto: {product}",
-            "Piattaforma: Linux",
-            f"Release proposta: {args.release}",
-            "",
-            "Obiettivo: progettazione applicativa dimostrativa.",
-            "Usare esclusivamente release mantenute e approvate.",
-            "Non ricreare condizioni vulnerabili.",
-            "Non eseguire Docker o exploit.",
-            "Richiedere revisione indipendente.",
-            "",
-        ])
-
-        try:
-            plugin_source = (
-                Path(__file__).resolve().with_name(PLUGIN_NAME)
-            )
-
-            if (
-                not plugin_source.is_file()
-                or plugin_source.is_symlink()
-                or plugin_source.stat().st_size > 32768
-            ):
-                raise ValueError("Plugin operatore non valido.")
-
-            root = init_workspace(
-                Path.home(),
-                brief,
-                plugin_source.read_bytes()
-            )
-
-            print(f"Workspace: {root}")
-            print(f"Scheda: {root / INPUT_REL}")
-            print(
-                "Stato: design_workspace_ready; "
-                "deployment=not_executed"
-            )
-
-        except (OSError, ValueError) as exc:
-            parser.exit(1, f"ERRORE: {exc}\n")
-
-        return
-
-    if not args.csv or not args.case_id:
-        parser.error(
-            "La modalità dataset richiede --csv e --case-id."
-        )
     try:
-        if not CASE.fullmatch(args.case_id):
-            raise ValueError("Identificativo del caso non valido.")
-        if args.release and not RELEASE.fullmatch(args.release):
-            raise ValueError("Release non valida: indicare un identificativo semplice.")
-        row = select_case(args.csv, args.case_id)
-        candidates = products(row)
-        if args.product:
-            if args.product not in candidates:
-                raise ValueError("Prodotto richiesto non presente nei CPE applicativi del caso.")
-            chosen = args.product
-        elif len(candidates) == 1:
-            chosen = candidates[0]
-        else:
-            raise ValueError("Prodotto non univoco. Candidati documentali: " + (", ".join(candidates) or "nessuno"))
-        vendor, product = chosen.split(":")
-        platform = PLATFORMS.get(row["platform_basis"])
-        if platform is None:
-            raise ValueError("Evidenza sulla piattaforma assente o non riconosciuta; revisione necessaria.")
-        release = args.release or "Non specificata; chiedere approvazione della release all'operatore prima del deployment."
-        brief = "\n".join([
-            "Scheda applicativa autorizzata — CVE2Patch",
-            f"Produttore (CPE): {vendor}",
-            f"Prodotto (CPE): {product}",
-            f"Piattaforma: {platform}",
-            f"Release proposta/autorizzata dall’operatore: {release}",
-            "",
-            "Obiettivo: progettare un ambiente reale del prodotto indicato, con Docker Compose.",
-            "Usare esclusivamente release supportate, immagini approvate e una configurazione adatta a un laboratorio isolato.",
-            "Servizi accessibili soltanto localmente; niente accessi privilegiati al sistema host.",
-            "Non consultare repository di soluzioni, configurazioni precedenti o risultati indipendenti.",
-            "Proporre controlli funzionali non invasivi e segnalare informazioni mancanti.",
-            "Non eseguire exploit. Non dichiarare una validazione senza evidenze indipendenti.",
-            "",
-        ])
-        source_hash = hashlib.sha256(args.csv.read_bytes()).hexdigest()
-        if args.init_workspace:
-            plugin_source = Path(__file__).resolve().with_name(PLUGIN_NAME)
-            if not plugin_source.is_file() or plugin_source.is_symlink() or plugin_source.stat().st_size > 32768:
-                raise ValueError("Salvare il plugin operatore revisionato accanto a questo adattatore.")
-            root = init_workspace(Path.home(), brief, plugin_source.read_bytes())
-            print(f"Operatore: caso={args.case_id}; csv_sha256={source_hash}")
-            print(f"Workspace: {root}")
-            print(f"Scheda: {root / INPUT_REL}")
-            print("Stato: design_workspace_ready; deployment=not_executed")
-        else:
-            if args.output.resolve() == args.csv.resolve():
-                raise ValueError("L'output non può coincidere con il CSV di partenza.")
-            # Nessuna sovrascrittura silenziosa della scheda.
-            with args.output.open("x", encoding="utf-8", newline="\n") as stream:
-                stream.write(brief)
-            print(f"Operatore: caso={args.case_id}; csv_sha256={source_hash}")
-            print(f"Scheda creata: {args.output}")
+        result = prepare_environment(
+            csv_path=args.csv,
+            case_id=args.case_id,
+            demo=args.demo,
+            product=args.product,
+            release=args.release,
+            output=args.output,
+            create_workspace=args.init_workspace,
+        )
+    except PreparationUsageError as exc:
+        parser.error(str(exc))
     except (OSError, ValueError, TypeError, csv.Error) as exc:
         parser.exit(1, f"ERRORE: {exc}\n")
+
+    if result.mode == "dataset":
+        print(
+            f"Operatore: caso={result.case_id}; "
+            f"csv_sha256={result.csv_sha256}"
+        )
+
+    if result.workspace is not None:
+        print(f"Workspace: {result.workspace}")
+        print(f"Scheda: {result.input_path}")
+        print(f"Stato: {result.status}; deployment={result.deployment}")
+    else:
+        print(f"Scheda creata: {result.input_path}")
 
 
 if __name__ == "__main__":
