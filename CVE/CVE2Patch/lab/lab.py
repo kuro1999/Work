@@ -14,6 +14,7 @@ from pathlib import Path
 from launcher_support import LabError, ensure_image, reviewed_builds, build_image, reviewed_mount, reviewed_runtime_options
 
 from health_checks import check_health, validate_profiles, validate_bindings
+from common import run, write_json
 
 HERE = Path(__file__).resolve().parent
 CONFIG = json.loads((HERE / "lab_config.json").read_text())
@@ -22,20 +23,6 @@ BLOCKS = CONFIG.get("blocked_cases", {})
 HOME = Path(os.environ.get("CVE2PATCH_LAB_HOME", str(Path.home() / "CVE2Patch-lab"))).expanduser().resolve()
 REPO = HOME / "vulhub"
 
-def run(*args, capture=False, check=True, timeout=None, merge_stderr=False, close_stdin=False):
-    try:
-        p = subprocess.run([str(a) for a in args], text=True,
-                           stdout=subprocess.PIPE if capture else None,
-                           stdin=subprocess.DEVNULL if close_stdin else None,
-                           stderr=subprocess.STDOUT if merge_stderr else None,
-                           check=check, timeout=timeout)
-        return p.stdout if capture else p.returncode
-    except subprocess.TimeoutExpired as e:
-        raise LabError(f"Command timeout ({timeout}s): {' '.join(map(str, args))}", "command_timeout") from e
-    except (OSError, subprocess.CalledProcessError) as e:
-        detail = getattr(e, "stdout", None)
-        suffix = f" | {detail[-1000:].strip()}" if detail else ""
-        raise LabError(f"Command failed: {' '.join(map(str, args))}: {e}{suffix}", "command_failed") from e
 
 
 def cases():
@@ -48,11 +35,6 @@ def cases():
     return rows
 
 
-def write_json(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
-    tmp.replace(path)
 
 
 def project(row):
