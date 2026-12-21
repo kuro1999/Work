@@ -4,6 +4,7 @@
 Reuses the lab's health profile validator. Does not run Docker, access a
 network, determine a vulnerable release, or authorize deployment.
 """
+
 import argparse
 import hashlib
 import json
@@ -26,13 +27,23 @@ class UniqueLoader(yaml.SafeLoader):
 
 
 SERVICE_FIELDS = {
-    "image", "ports", "environment", "volumes", "networks",
-    "privileged", "cap_drop", "security_opt", "restart",
-    "depends_on", "read_only",
+    "image",
+    "ports",
+    "environment",
+    "volumes",
+    "networks",
+    "privileged",
+    "cap_drop",
+    "security_opt",
+    "restart",
+    "depends_on",
+    "read_only",
 }
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
 HEX256 = re.compile(r"[0-9a-f]{64}\Z")
-REQUEST_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+REQUEST_ID = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z"
+)
 PIPELINE_REL = Path("CVE/CVE2Patch/environment_pipeline")
 READY_SCOPE = "non_invasive_local_application_readiness_only"
 
@@ -54,10 +65,12 @@ def local_port(value):
             raise ValueError("Port is not a literal loopback TCP binding.")
         published, target = map(int, m.groups())
     elif isinstance(value, dict):
-        if (set(value) - {"host_ip", "published", "target", "protocol", "mode"} or
-                value.get("host_ip") != "127.0.0.1" or
-                value.get("protocol", "tcp") != "tcp" or
-                value.get("mode", "ingress") != "ingress"):
+        if (
+            set(value) - {"host_ip", "published", "target", "protocol", "mode"}
+            or value.get("host_ip") != "127.0.0.1"
+            or value.get("protocol", "tcp") != "tcp"
+            or value.get("mode", "ingress") != "ingress"
+        ):
             raise ValueError("Port is not a literal loopback TCP binding.")
         vals = [value.get("published"), value.get("target")]
         if not all(type(v) in (str, int) and str(v).isdigit() for v in vals):
@@ -67,8 +80,12 @@ def local_port(value):
         raise ValueError("Unsupported port format.")
     if not 1 <= published <= 65535 or not 1 <= target <= 65535:
         raise ValueError("Invalid port number.")
-    return {"host_ip": "127.0.0.1", "published": str(published),
-            "target": target, "protocol": "tcp"}
+    return {
+        "host_ip": "127.0.0.1",
+        "published": str(published),
+        "target": target,
+        "protocol": "tcp",
+    }
 
 
 def review(config, operator_reviewed_images=()):
@@ -82,7 +99,9 @@ def review(config, operator_reviewed_images=()):
         flag("compose", "Expected an object.")
         return findings, normalized
     if set(config) - {"services", "volumes", "networks"}:
-        flag("compose", "Unknown or unsupported top-level fields require manual review.")
+        flag(
+            "compose", "Unknown or unsupported top-level fields require manual review."
+        )
     services = config.get("services")
     if not isinstance(services, dict) or not services:
         flag("services", "Missing services.")
@@ -106,11 +125,18 @@ def review(config, operator_reviewed_images=()):
     seen_ports = set()
     for name, service in services.items():
         where = "service"
-        if not isinstance(name, str) or not NAME.fullmatch(name) or not isinstance(service, dict):
+        if (
+            not isinstance(name, str)
+            or not NAME.fullmatch(name)
+            or not isinstance(service, dict)
+        ):
             flag(where, "Invalid service name or object.")
             continue
         if set(service) - SERVICE_FIELDS:
-            flag(where, "Unknown or execution-sensitive service fields require manual review.")
+            flag(
+                where,
+                "Unknown or execution-sensitive service fields require manual review.",
+            )
         if service.get("privileged", False) is not False:
             flag(where, "Privileged service is prohibited by this review policy.")
         if service.get("security_opt", []) not in ([], ["no-new-privileges:true"]):
@@ -123,8 +149,12 @@ def review(config, operator_reviewed_images=()):
         if not isinstance(image, str) or not image or "$" in image:
             flag(where, "Explicit immutable or versioned image reference required.")
         elif not operator_reviewed_images or image not in operator_reviewed_images:
-            flag(where, "Image/release has not been explicitly reviewed by the operator.")
-        elif "@" not in image and (":" not in image.rsplit("/", 1)[-1] or image.endswith(":latest")):
+            flag(
+                where, "Image/release has not been explicitly reviewed by the operator."
+            )
+        elif "@" not in image and (
+            ":" not in image.rsplit("/", 1)[-1] or image.endswith(":latest")
+        ):
             flag(where, "Unpinned default/latest image reference.")
         env = service.get("environment", {})
         if not isinstance(env, dict):
@@ -132,19 +162,35 @@ def review(config, operator_reviewed_images=()):
         else:
             for k, v in env.items():
                 if re.search(r"PASSWORD|TOKEN|SECRET|API.?KEY", k, re.I):
-                    if not isinstance(v, str) or not re.fullmatch(r"\$\{[A-Z_][A-Z0-9_]*(?::?\?[^{}]*)?\}", v):
-                        flag(where, "Credential-like setting is not an environment placeholder.")
+                    if not isinstance(v, str) or not re.fullmatch(
+                        r"\$\{[A-Z_][A-Z0-9_]*(?::?\?[^{}]*)?\}", v
+                    ):
+                        flag(
+                            where,
+                            "Credential-like setting is not an environment placeholder.",
+                        )
         declared = service.get("volumes", [])
         if not isinstance(declared, list):
             flag(where, "Invalid volume mapping list.")
         else:
             for mount in declared:
-                m = re.fullmatch(r"([A-Za-z0-9_.-]+):(/[^:]+)(?::(?:rw|ro))?", mount) if isinstance(mount, str) else None
+                m = (
+                    re.fullmatch(r"([A-Za-z0-9_.-]+):(/[^:]+)(?::(?:rw|ro))?", mount)
+                    if isinstance(mount, str)
+                    else None
+                )
                 if not m or m.group(1) not in volumes:
-                    flag(where, "Bind, anonymous or unknown volume requires manual review.")
+                    flag(
+                        where,
+                        "Bind, anonymous or unknown volume requires manual review.",
+                    )
         net = service.get("networks", [])
-        if not isinstance(net, list) or not all(isinstance(n, str) and n in networks for n in net):
-            flag(where, "Non-default or unknown service networks require manual review.")
+        if not isinstance(net, list) or not all(
+            isinstance(n, str) and n in networks for n in net
+        ):
+            flag(
+                where, "Non-default or unknown service networks require manual review."
+            )
         ports = []
         raw_ports = service.get("ports", [])
         if not isinstance(raw_ports, list):
@@ -168,14 +214,26 @@ def review_health_profile(profile, normalized):
     # The caller supplies review data for the approved supported app, not
     # entries from the private reference dataset. No probes are executed.
     lab = Path(__file__).resolve().parent.parent / "lab"
-    if not (lab / "health_checks.py").is_file() or not (lab / "launcher_support.py").is_file():
-        raise ValueError("Existing lab/health_checks.py or launcher_support.py not found.")
+    if (
+        not (lab / "health_checks.py").is_file()
+        or not (lab / "launcher_support.py").is_file()
+    ):
+        raise ValueError(
+            "Existing lab/health_checks.py or launcher_support.py not found."
+        )
     sys.path.insert(0, str(lab))
     from health_checks import validate_profiles, validate_bindings
     from launcher_support import LabError
+
     try:
-        if not isinstance(profile, dict) or set(profile) - {"attempts", "readiness", "versions"}:
-            raise ValueError("Expected a single reviewed application profile using the existing schema.")
+        if not isinstance(profile, dict) or set(profile) - {
+            "attempts",
+            "readiness",
+            "versions",
+        }:
+            raise ValueError(
+                "Expected a single reviewed application profile using the existing schema."
+            )
         validate_profiles({"review": {}}, {"review": profile}, {})
         validate_bindings(profile, normalized)
     except (LabError, ValueError, KeyError, TypeError):
@@ -191,6 +249,7 @@ def unique_json(raw):
                 raise ValueError("Duplicate JSON key.")
             value[key] = item
         return value
+
     return json.loads(raw, object_pairs_hook=pairs)
 
 
@@ -201,30 +260,46 @@ def bind_request(candidate, request_path, candidate_hash):
     if len(pipeline.parents) < 3:
         raise ValueError("Unexpected workspace path.")
     root = pipeline.parents[2]
-    if (not re.fullmatch(r"CVE2Patch-agent-test\.[A-Za-z0-9]+", root.name)
-            or pipeline != root / PIPELINE_REL
-            or candidate != pipeline / "generated/compose.yaml"
-            or request_path != pipeline / "generated/deployment_request.json"
-            or candidate.resolve(strict=True) != candidate
-            or request_path.resolve(strict=True) != request_path):
-        raise ValueError("Request and candidate must be canonical files in the same design workspace.")
+    if (
+        not re.fullmatch(r"CVE2Patch-agent-test\.[A-Za-z0-9]+", root.name)
+        or pipeline != root / PIPELINE_REL
+        or candidate != pipeline / "generated/compose.yaml"
+        or request_path != pipeline / "generated/deployment_request.json"
+        or candidate.resolve(strict=True) != candidate
+        or request_path.resolve(strict=True) != request_path
+    ):
+        raise ValueError(
+            "Request and candidate must be canonical files in the same design workspace."
+        )
     raw = small_regular(request_path)
     req = unique_json(raw)
-    fixed = {"schema_version": 1, "status": "pending_operator_review",
-             "scope": "supported_application_design_review",
-             "candidate": (PIPELINE_REL / "generated/compose.yaml").as_posix(),
-             "validation": "not_executed", "deployment": "not_executed",
-             "candidate_sha256": candidate_hash}
+    fixed = {
+        "schema_version": 1,
+        "status": "pending_operator_review",
+        "scope": "supported_application_design_review",
+        "candidate": (PIPELINE_REL / "generated/compose.yaml").as_posix(),
+        "validation": "not_executed",
+        "deployment": "not_executed",
+        "candidate_sha256": candidate_hash,
+    }
     extra = {"request_id", "requested_at_utc"}
-    if (not isinstance(req, dict) or set(req) != set(fixed) | extra
-            or any(type(req.get(k)) is not type(v) or req[k] != v for k, v in fixed.items())
-            or not isinstance(req["request_id"], str) or not REQUEST_ID.fullmatch(req["request_id"])
-            or not isinstance(req["requested_at_utc"], str)
-            or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z", req["requested_at_utc"])):
+    if (
+        not isinstance(req, dict)
+        or set(req) != set(fixed) | extra
+        or any(type(req.get(k)) is not type(v) or req[k] != v for k, v in fixed.items())
+        or not isinstance(req["request_id"], str)
+        or not REQUEST_ID.fullmatch(req["request_id"])
+        or not isinstance(req["requested_at_utc"], str)
+        or not re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z", req["requested_at_utc"]
+        )
+    ):
         raise ValueError("Request schema or candidate hash mismatch.")
-    return root, {"request_id": req["request_id"],
-                  "request_sha256": hashlib.sha256(raw).hexdigest(),
-                  "candidate_sha256": candidate_hash}
+    return root, {
+        "request_id": req["request_id"],
+        "request_sha256": hashlib.sha256(raw).hexdigest(),
+        "candidate_sha256": candidate_hash,
+    }
 
 
 def summarize_operator_result(path, root, binding):
@@ -235,28 +310,51 @@ def summarize_operator_result(path, root, binding):
     """
     path = path.absolute()
     if path.resolve(strict=True) != path or path.is_relative_to(root):
-        raise ValueError("The result must be supplied by the operator outside the agent workspace.")
+        raise ValueError(
+            "The result must be supplied by the operator outside the agent workspace."
+        )
     raw = small_regular(path)
     receipt = unique_json(raw)
-    if (not isinstance(receipt, dict) or receipt.get("validation_scope") != READY_SCOPE
-            or any(receipt.get(k) != v for k, v in binding.items())):
-        raise ValueError("Operator result does not match the request, candidate and readiness scope.")
+    if (
+        not isinstance(receipt, dict)
+        or receipt.get("validation_scope") != READY_SCOPE
+        or any(receipt.get(k) != v for k, v in binding.items())
+    ):
+        raise ValueError(
+            "Operator result does not match the request, candidate and readiness scope."
+        )
     health = receipt.get("health")
-    if not isinstance(health, dict) or health.get("state") not in ("ok", "failed", "not_executed", "not_configured"):
+    if not isinstance(health, dict) or health.get("state") not in (
+        "ok",
+        "failed",
+        "not_executed",
+        "not_configured",
+    ):
         raise ValueError("Missing or invalid reported health state.")
     state = health["state"]
     checks = health.get("checks", [])
     attempts = health.get("attempts")
-    if not isinstance(checks, list) or len(checks) > 100 or not all(isinstance(item, dict) for item in checks):
+    if (
+        not isinstance(checks, list)
+        or len(checks) > 100
+        or not all(isinstance(item, dict) for item in checks)
+    ):
         raise ValueError("Invalid check records.")
     if attempts is not None and (type(attempts) is not int or not 1 <= attempts <= 60):
         raise ValueError("Invalid attempt count.")
-    if state == "ok" and (receipt.get("state") != "application_health_ok" or not checks or attempts is None):
+    if state == "ok" and (
+        receipt.get("state") != "application_health_ok"
+        or not checks
+        or attempts is None
+    ):
         raise ValueError("Reported success lacks consistent check evidence.")
     if receipt.get("state") == "application_health_ok" and state != "ok":
         raise ValueError("Inconsistent reported health result.")
     cleanup = receipt.get("cleanup")
-    if cleanup not in ("container_and_network_removed_volume_retained", "review_required"):
+    if cleanup not in (
+        "container_and_network_removed_volume_retained",
+        "review_required",
+    ):
         cleanup = "not_reported"
     return {
         **binding,
@@ -264,7 +362,11 @@ def summarize_operator_result(path, root, binding):
         "source": "operator_supplied_result",
         "source_sha256": hashlib.sha256(raw).hexdigest(),
         "verification": "request_and_candidate_hashes_match; reported outcome not independently repeated",
-        "health": {"state": state, "attempts": attempts, "checks_recorded": len(checks)},
+        "health": {
+            "state": state,
+            "attempts": attempts,
+            "checks_recorded": len(checks),
+        },
         "cleanup": cleanup,
         "deployment_by_reviewer": "not_executed",
         "vulnerability_validation": "not_assessed",
@@ -286,14 +388,30 @@ def publish(root, name, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path)
-    parser.add_argument("--operator-reviewed-image", action="append", default=[],
-                        help="A maintained application image independently reviewed by the operator; no automatic support verification.")
-    parser.add_argument("--health-profile", type=Path,
-                        help="One independently matched application readiness profile, not the full reference dataset.")
-    parser.add_argument("--request", type=Path, help="Bind to an existing design review request.")
-    parser.add_argument("--operator-result", type=Path,
-                        help="Existing operator-supplied non-invasive readiness receipt outside the workspace (never executes a test).")
-    parser.add_argument("--publish", action="store_true", help="Publish the review or existing receipt summary to the fixed agent-readable result file; requires --request.")
+    parser.add_argument(
+        "--operator-reviewed-image",
+        action="append",
+        default=[],
+        help="A maintained application image independently reviewed by the operator; no automatic support verification.",
+    )
+    parser.add_argument(
+        "--health-profile",
+        type=Path,
+        help="One independently matched application readiness profile, not the full reference dataset.",
+    )
+    parser.add_argument(
+        "--request", type=Path, help="Bind to an existing design review request."
+    )
+    parser.add_argument(
+        "--operator-result",
+        type=Path,
+        help="Existing operator-supplied non-invasive readiness receipt outside the workspace (never executes a test).",
+    )
+    parser.add_argument(
+        "--publish",
+        action="store_true",
+        help="Publish the review or existing receipt summary to the fixed agent-readable result file; requires --request.",
+    )
     args = parser.parse_args()
     if (args.operator_result or args.publish) and not args.request:
         parser.error("--operator-result and --publish require --request.")
@@ -307,7 +425,9 @@ def main():
             profile_result = review_health_profile(profile, normalized)
         result = {
             "candidate_sha256": hashlib.sha256(raw).hexdigest(),
-            "structural_review": "findings" if findings else "no_findings_in_checked_subset",
+            "structural_review": (
+                "findings" if findings else "no_findings_in_checked_subset"
+            ),
             "health_profile": profile_result,
             "findings": findings,
             "deployment": "not_executed",
@@ -315,17 +435,33 @@ def main():
             "limitations": "Offline subset review, not proof of safety, support, or runtime behavior.",
         }
         if args.request:
-            root, binding = bind_request(args.candidate, args.request, result["candidate_sha256"])
+            root, binding = bind_request(
+                args.candidate, args.request, result["candidate_sha256"]
+            )
             result.update(binding)
             output_name = "review_result.json"
             if args.operator_result:
+                offline_review = result
+
                 result = summarize_operator_result(args.operator_result, root, binding)
+
+                result["offline_review"] = {
+                    "structural_review": offline_review["structural_review"],
+                    "health_profile": offline_review["health_profile"],
+                    "findings": offline_review["findings"],
+                }
+
+                result["authorization"] = offline_review["authorization"]
+
                 output_name = "deployment_result.json"
             if args.publish:
                 publish(root, output_name, result)
         print(json.dumps(result, indent=2))
     except (OSError, ValueError, TypeError, RecursionError, yaml.YAMLError):
-        print("Review failed: invalid file, input or local profile; no execution.", file=sys.stderr)
+        print(
+            "Review failed: invalid file, input or local profile; no execution.",
+            file=sys.stderr,
+        )
         return 1
     return 0
 
