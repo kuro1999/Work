@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 from compose_review import main as review_main
+from datetime import datetime, timezone
 
 from compose_review import (
     PIPELINE_REL,
@@ -85,6 +86,42 @@ def workflow_status(workspace):
     }
 
 
+def record_operator_decision(workspace, destination, decision):
+    status = workflow_status(workspace)
+
+    if status["structural_review"] == "not_executed":
+        raise ValueError("Review must precede operator decision.")
+
+    root = workspace.resolve(strict=True)
+    destination = destination.absolute()
+
+    if destination.resolve().is_relative_to(root):
+        raise ValueError(
+            "Operator decisions must remain outside the workspace."
+        )
+
+    if decision not in ("accepted_for_handoff", "rejected"):
+        raise ValueError("Invalid operator decision.")
+
+    result = {
+        "schema_version": 1,
+        "request_id": status["request_id"],
+        "request_sha256": status["request_sha256"],
+        "candidate_sha256": status["candidate_sha256"],
+        "structural_review": status["structural_review"],
+        "decision": decision,
+        "decided_at_utc": datetime.now(timezone.utc).isoformat(),
+        "scope": "independent_operator_handoff",
+        "execution_authorized": False,
+    }
+
+    with destination.open("x", encoding="utf-8") as stream:
+        json.dump(result, stream, indent=2)
+        stream.write("\n")
+
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser()
 
@@ -107,6 +144,16 @@ def main():
         help="Import an existing operator receipt."
     )
 
+    actions.add_argument(
+        "--decision",
+        choices=["accepted_for_handoff", "rejected"]
+    )
+
+    parser.add_argument(
+        "--decision-file",
+        type=Path
+    )
+
     parser.add_argument(
         "--operator-reviewed-image",
         action="append",
@@ -120,7 +167,22 @@ def main():
 
     args = parser.parse_args()
 
+    if bool(args.decision) != bool(args.decision_file):
+        parser.error(
+            "--decision and --decision-file must be used together."
+        )
+
     try:
+        if args.decision:
+            result = record_operator_decision(
+                args.workspace,
+                args.decision_file,
+                args.decision
+            )
+
+            print(json.dumps(result, indent=2))
+            return
+
         if args.review or args.operator_result:
             pipeline = (
                 args.workspace.resolve(strict=True)
