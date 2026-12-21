@@ -132,11 +132,11 @@ def review(config, operator_reviewed_images=()):
         ):
             flag(where, "Invalid service name or object.")
             continue
-        if set(service) - SERVICE_FIELDS:
-            flag(
-                where,
-                "Unknown or execution-sensitive service fields require manual review.",
-            )
+        for field in sorted(set(service) - SERVICE_FIELDS):
+            if len(field) <= 64 and NAME.fullmatch(field):
+                flag(where, f"{field}: requires manual review.")
+            else:
+                flag(where, "Unrecognized field requires manual review.")
         if service.get("privileged", False) is not False:
             flag(where, "Privileged service is prohibited by this review policy.")
         if service.get("security_opt", []) not in ([], ["no-new-privileges:true"]):
@@ -332,27 +332,59 @@ def summarize_operator_result(path, root, binding):
     ):
         raise ValueError("Missing or invalid reported health state.")
     state = health["state"]
+    evidence_type = health.get("evidence_type", "lab_readiness")
     checks = health.get("checks", [])
     attempts = health.get("attempts")
+
+    if evidence_type not in ("lab_readiness", "container_health"):
+        raise ValueError("Unsupported evidence type.")
+
     if (
         not isinstance(checks, list)
         or len(checks) > 100
         or not all(isinstance(item, dict) for item in checks)
     ):
         raise ValueError("Invalid check records.")
-    if attempts is not None and (type(attempts) is not int or not 1 <= attempts <= 60):
+
+    if attempts is not None and (
+        type(attempts) is not int or not 1 <= attempts <= 60
+    ):
         raise ValueError("Invalid attempt count.")
+
+    if evidence_type == "container_health":
+        if attempts is not None:
+            raise ValueError("Total attempts not established.")
+
+        for check in checks:
+            if (
+                set(check) != {"exit_code"}
+                or type(check["exit_code"]) is not int
+            ):
+                raise ValueError("Invalid health observation.")
+
+        if state == "ok" and (
+            not checks or checks[-1]["exit_code"] != 0
+        ):
+            raise ValueError("Missing successful observation.")
+
+        if state in ("not_executed", "not_configured") and checks:
+            raise ValueError("Inconsistent health observations.")
+
     if state == "ok" and (
         receipt.get("state") != "application_health_ok"
         or not checks
-        or attempts is None
+        or (evidence_type == "lab_readiness" and attempts is None)
     ):
         raise ValueError("Reported success lacks consistent check evidence.")
+
     if receipt.get("state") == "application_health_ok" and state != "ok":
         raise ValueError("Inconsistent reported health result.")
+
     cleanup = receipt.get("cleanup")
+
     if cleanup not in (
         "container_and_network_removed_volume_retained",
+        "container_removed",
         "review_required",
     ):
         cleanup = "not_reported"
@@ -364,6 +396,7 @@ def summarize_operator_result(path, root, binding):
         "verification": "request_and_candidate_hashes_match; reported outcome not independently repeated",
         "health": {
             "state": state,
+            "evidence_type": evidence_type,
             "attempts": attempts,
             "checks_recorded": len(checks),
         },

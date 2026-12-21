@@ -12,6 +12,7 @@ import re
 import uuid
 from pathlib import Path
 
+
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
 CASE = re.compile(r"CVE-\d{4}-\d{4,}\Z")
 RELEASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,79}\Z")
@@ -146,8 +147,13 @@ def products(row):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--csv", required=True, type=Path)
-    parser.add_argument("--case-id", required=True, type=str.upper)
+    parser.add_argument("--csv", type=Path)
+    parser.add_argument("--case-id", type=str.upper)
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Modalità dimostrativa per applicazioni mantenute."
+    )
     parser.add_argument("--product", help="vendor:product, solo per disambiguare candidati documentali")
     parser.add_argument("--release", help="Release applicativa autorizzata dall'operatore, se definita nel protocollo.")
     destination = parser.add_mutually_exclusive_group(required=True)
@@ -155,6 +161,73 @@ def main():
     destination.add_argument("--init-workspace", action="store_true",
                              help="Crea automaticamente una workspace di progettazione isolata per percorso.")
     args = parser.parse_args()
+    if args.demo:
+        if args.csv or args.case_id:
+            parser.error("--demo non accetta CSV o case-id.")
+
+        if not args.product or not args.release:
+            parser.error("--demo richiede --product e --release.")
+
+        if not args.init_workspace:
+            parser.error("--demo richiede --init-workspace.")
+
+        if not re.fullmatch(
+            r"[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+",
+            args.product
+        ) or not RELEASE.fullmatch(args.release):
+            parser.error("Prodotto o release non validi.")
+
+        vendor, product = args.product.split(":")
+
+        brief = "\n".join([
+            "Scheda applicativa dimostrativa — CVE2Patch",
+            f"Produttore: {vendor}",
+            f"Prodotto: {product}",
+            "Piattaforma: Linux",
+            f"Release proposta: {args.release}",
+            "",
+            "Obiettivo: progettazione applicativa dimostrativa.",
+            "Usare esclusivamente release mantenute e approvate.",
+            "Non ricreare condizioni vulnerabili.",
+            "Non eseguire Docker o exploit.",
+            "Richiedere revisione indipendente.",
+            "",
+        ])
+
+        try:
+            plugin_source = (
+                Path(__file__).resolve().with_name(PLUGIN_NAME)
+            )
+
+            if (
+                not plugin_source.is_file()
+                or plugin_source.is_symlink()
+                or plugin_source.stat().st_size > 32768
+            ):
+                raise ValueError("Plugin operatore non valido.")
+
+            root = init_workspace(
+                Path.home(),
+                brief,
+                plugin_source.read_bytes()
+            )
+
+            print(f"Workspace: {root}")
+            print(f"Scheda: {root / INPUT_REL}")
+            print(
+                "Stato: design_workspace_ready; "
+                "deployment=not_executed"
+            )
+
+        except (OSError, ValueError) as exc:
+            parser.exit(1, f"ERRORE: {exc}\n")
+
+        return
+
+    if not args.csv or not args.case_id:
+        parser.error(
+            "La modalità dataset richiede --csv e --case-id."
+        )
     try:
         if not CASE.fullmatch(args.case_id):
             raise ValueError("Identificativo del caso non valido.")
