@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from compose_review import main as review_main
 from datetime import datetime, timezone
+from compose_review import READY_SCOPE, small_regular, unique_json
 
 from compose_review import (
     PIPELINE_REL,
@@ -122,6 +123,75 @@ def record_operator_decision(workspace, destination, decision):
     return result
 
 
+def collect_readiness(workspace, profile_path, destination):
+    from health_checks import check_health, validate_profiles
+    from launcher_support import LabError
+
+    root = workspace.resolve(strict=True)
+    status = workflow_status(root)
+
+    if status["structural_review"] == "not_executed":
+        raise ValueError("Review must precede readiness checks.")
+
+    profile_path = profile_path.resolve(strict=True)
+    destination = destination.resolve()
+
+    for path in (profile_path, destination):
+        if path.is_relative_to(root):
+            raise ValueError("Operator files must remain outside the workspace.")
+
+    if destination.exists():
+        raise ValueError("Receipt already exists.")
+
+    profile = unique_json(small_regular(profile_path))
+
+    try:
+        validate_profiles({"demo"}, {"demo": profile}, {})
+    except LabError as exc:
+        raise ValueError(str(exc)) from exc
+
+    def no_compose(*args, **kwargs):
+        raise ValueError("Container command execution is disabled.")
+
+    readiness_profile = {
+        "attempts": profile.get("attempts", 12),
+        "readiness": profile["readiness"],
+        "versions": [],
+    }
+
+    health = check_health(readiness_profile, no_compose)
+
+    receipt = {
+        "request_id": status["request_id"],
+        "request_sha256": status["request_sha256"],
+        "candidate_sha256": status["candidate_sha256"],
+        "validation_scope": READY_SCOPE,
+        "state": (
+            "application_health_ok"
+            if health["state"] == "ok"
+            else "application_health_failed"
+        ),
+        "health": {
+            "state": health["state"],
+            "attempts": health.get("attempts"),
+            "checks": [
+                {
+                    key: check[key]
+                    for key in ("kind", "port", "status")
+                    if key in check
+                }
+                for check in health.get("checks", [])
+            ],
+        },
+    }
+
+    with destination.open("x", encoding="utf-8") as stream:
+        json.dump(receipt, stream, indent=2)
+        stream.write("\n")
+
+    return receipt
+
+
 def main():
     parser = argparse.ArgumentParser()
 
@@ -149,6 +219,12 @@ def main():
         choices=["accepted_for_handoff", "rejected"]
     )
 
+    actions.add_argument(
+        "--collect-readiness",
+        type=Path,
+        help="Check an operator-prepared demonstration application."
+    )
+
     parser.add_argument(
         "--decision-file",
         type=Path
@@ -165,7 +241,18 @@ def main():
         type=Path
     )
 
+    parser.add_argument(
+        "--receipt-file",
+        type=Path
+    )
+
     args = parser.parse_args()
+
+    if bool(args.collect_readiness) != bool(args.receipt_file):
+        parser.error(
+            "--collect-readiness and --receipt-file "
+            "must be used together."
+        )
 
     if bool(args.decision) != bool(args.decision_file):
         parser.error(
@@ -173,6 +260,15 @@ def main():
         )
 
     try:
+        if args.collect_readiness:
+            result = collect_readiness(
+                args.workspace,
+                args.collect_readiness,
+                args.receipt_file
+            )
+            print(json.dumps(result, indent=2))
+            return
+
         if args.decision:
             result = record_operator_decision(
                 args.workspace,
