@@ -88,10 +88,10 @@ def local_port(value):
     }
 
 
-def review(config, operator_reviewed_images=(), *, supervised=False):
+def review(config, operator_reviewed_images=(), *, supervised=False, image_evidence=None):
     if supervised:
         from demo_policy import assess_demo
-        findings, normalized, _ = assess_demo(config, operator_reviewed_images, local_port)
+        findings, normalized, _ = assess_demo(config, operator_reviewed_images, local_port, image_evidence=image_evidence)
         return findings, normalized
     findings = []
     normalized = {"services": {}}
@@ -241,7 +241,10 @@ def review_health_profile(profile, normalized, *, demo_image=None):
         validate_profiles({"review": {}}, {"review": profile}, {})
         bindings = normalized
         if demo_image is not None:
-            from demo_policy import bind_demo_probe
+            try:
+                from .demo_policy import bind_demo_probe
+            except ImportError:
+                from demo_policy import bind_demo_probe
             services = normalized["services"]
             if len(services) != 1:
                 raise ValueError("Expected one reviewed demo service.")
@@ -476,6 +479,9 @@ def publish(root, name, result):
 def main(argv=None, *, emit=True):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument("--image-evidence", type=Path, help="Independent technical evidence bundle outside the workspace.")
+    parser.add_argument("--require-hypothesis", action="store_true", help="Validate the experiment hypothesis alongside Compose.")
+    parser.add_argument("--hypothesis-ref", action="append", default=[])
     parser.add_argument("--supervised-policy", action="store_true",
                         help="Use the strict shared maintained-demo compatibility policy.")
     parser.add_argument(
@@ -509,6 +515,16 @@ def main(argv=None, *, emit=True):
         raw = small_regular(args.candidate)
         if args.supervised_policy and args.operator_result:
             parser.error("--supervised-policy is for offline review, not legacy evidence import.")
+        image_evidence = None
+        image_evidence_sha256 = None
+        if args.image_evidence:
+            if not args.supervised_policy or not args.request:
+                raise ValueError("Technical evidence requires a bound supervised review.")
+            from image_inspector import load_bundle
+            evidence_root, _ = bind_request(args.candidate, args.request, hashlib.sha256(raw).hexdigest())
+            image_evidence, image_evidence_sha256 = load_bundle(args.image_evidence, evidence_root)
+            if args.operator_reviewed_image != [image_evidence["metadata"]["image"]]:
+                raise ValueError("The exact single reviewed image must match the evidence bundle.")
         try:
             config = yaml.load(raw, Loader=UniqueLoader)
         except (yaml.YAMLError, ValueError, RecursionError):
@@ -519,7 +535,17 @@ def main(argv=None, *, emit=True):
             normalized = {"services": {}}
         else:
             findings, normalized = review(config, args.operator_reviewed_image,
-                                          supervised=args.supervised_policy)
+                                          supervised=args.supervised_policy, image_evidence=image_evidence)
+        hypothesis_hash = catalog_hash = None
+        if args.require_hypothesis:
+            if image_evidence is None:
+                raise ValueError("Hypothesis review requires independent image evidence.")
+            from design_hypothesis import validate_hypothesis
+            extra, hypothesis_hash, catalog_hash = validate_hypothesis(
+                args.candidate.absolute().parent / "design_hypothesis.json", args.hypothesis_ref, image_evidence)
+            findings.extend(extra)
+        elif args.hypothesis_ref:
+            raise ValueError("Hypothesis references require hypothesis review.")
         profile_result = "not_supplied"
         if args.health_profile:
             if args.supervised_policy and findings:
@@ -548,6 +574,11 @@ def main(argv=None, *, emit=True):
         if args.supervised_policy:
             from demo_policy import POLICY_ID
             result["review_policy"] = POLICY_ID
+            if image_evidence_sha256 is not None:
+                result["image_evidence_sha256"] = image_evidence_sha256
+        if args.require_hypothesis:
+            result["hypothesis_sha256"] = hypothesis_hash
+            result["capabilities_catalog_sha256"] = catalog_hash
         if args.request:
             root, binding = bind_request(
                 args.candidate, args.request, result["candidate_sha256"]

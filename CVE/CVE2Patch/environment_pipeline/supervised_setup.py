@@ -24,7 +24,7 @@ from compose_review import (
 )
 from operator_workflow import workflow_status, publish_supervised_result
 
-from demo_policy import DIGEST, HTTPD_PROFILE, POLICY_ID, assess_demo, parse_image, bind_demo_probe
+from demo_policy import DIGEST, HTTPD_PROFILE, POLICY_ID, assess_demo, parse_image, bind_demo_probe, L1_RESOURCE_LIMITS
 
 LAB = Path(__file__).resolve().parents[1] / "lab"
 
@@ -49,14 +49,14 @@ def external_destination(path, root):
     return path
 
 
-def prepare_config(raw, digest_image, profile):
+def prepare_config(raw, digest_image, profile, *, image_evidence=None):
     """Build runtime only from the same strict policy as the offline review."""
     config = yaml.load(raw, Loader=UniqueLoader)
     # First assess raw shape and allowlisted fields, before extracting data.
     services = config.get("services") if isinstance(config, dict) else None
     service = next(iter(services.values())) if isinstance(services, dict) and len(services) == 1 else None
     image = service.get("image") if isinstance(service, dict) else None
-    findings, normalized, selected = assess_demo(config, (image,), local_port)
+    findings, normalized, selected = assess_demo(config, (image,), local_port, image_evidence=image_evidence)
     if findings:
         raise ValueError("Approved Compose is incompatible with the shared demo policy.")
     name = next(iter(services))
@@ -64,6 +64,8 @@ def prepare_config(raw, digest_image, profile):
     pinned_repo, digest, _ = parse_image(digest_image, pinned=True)
     if repo != pinned_repo or (is_digest and version != digest):
         raise ValueError("The independently approved digest does not match the candidate repository.")
+    if image_evidence is not None and pinned_repo + "@" + digest not in image_evidence["metadata"]["repo_digests"]:
+        raise ValueError("Approved digest is not bound to the independently inspected image.")
     if review_health_profile(profile, normalized, demo_image=image) != "schema_and_bindings_ok":
         raise ValueError("Independent health profile schema or bindings failed review.")
     fields = {
@@ -79,6 +81,8 @@ def prepare_config(raw, digest_image, profile):
         # Only the constant, reviewed profile is copied; never arbitrary argv.
         import copy
         fields.update(copy.deepcopy(HTTPD_PROFILE))
+    elif selected == "evidence_bound_nonroot_v1":
+        fields["user"] = image_evidence["approved_user"]
     return name, image, {"services": {name: fields}}
 
 
@@ -92,6 +96,25 @@ class DockerCommandError(RuntimeError):
     def __init__(self, code):
         super().__init__(code)
         self.code = code
+
+
+class RuntimeNotRunning(ValueError):
+    """Only for a container whose image and project/service labels match."""
+    code = "runtime_not_running"
+
+    def __init__(self, state):
+        super().__init__("Reviewed application container is not running.")
+        self.observation = {"running": False}
+        if state.get("Status") in ("created", "exited", "dead", "restarting", "paused", "removing"):
+            self.observation["status"] = state["Status"]
+        if type(state.get("ExitCode")) is int and 0 <= state["ExitCode"] <= 255:
+            self.observation["exit_code"] = state["ExitCode"]
+        if type(state.get("OOMKilled")) is bool:
+            self.observation["oom_killed"] = state["OOMKilled"]
+
+
+# Operator-side limits for the new L1 experiment backend, never agent input.
+BOUNDED_RESOURCES = L1_RESOURCE_LIMITS
 
 
 def docker_call(run_dir, *args, timeout=30, docker_sudo=False, merge_stderr=False):
@@ -128,7 +151,7 @@ def inspect_image(call, image):
     return data[0]
 
 
-def verify_container(call, compose, service, runtime, expected_id, project):
+def verify_container(call, compose, service, runtime, expected_id, project, *, image_metadata=None):
     ids = compose("ps", "--all", "--quiet", service).split()
     if len(ids) != 1 or not re.fullmatch(r"[0-9a-f]{12,64}", ids[0]):
         raise ValueError("Expected one container belonging to this project.")
@@ -139,9 +162,13 @@ def verify_container(call, compose, service, runtime, expected_id, project):
     labels = item.get("Config", {}).get("Labels", {}) or {}
     if (item.get("Image") != expected_id
             or labels.get("com.docker.compose.project") != project
-            or labels.get("com.docker.compose.service") != service
-            or item.get("State", {}).get("Running") is not True):
+            or labels.get("com.docker.compose.service") != service):
         raise ValueError("Running container identity does not match approval.")
+    state = item.get("State", {})
+    if state.get("Running") is False:
+        raise RuntimeNotRunning(state)
+    if state.get("Running") is not True:
+        raise ValueError("Unknown runtime container state.")
     bindings = item.get("NetworkSettings", {}).get("Ports", {}) or {}
     wanted = {}
     for port in runtime["services"][service]["ports"]:
@@ -155,7 +182,7 @@ def verify_container(call, compose, service, runtime, expected_id, project):
     if actual != {key: sorted(values) for key, values in wanted.items()}:
         raise ValueError("Runtime loopback port bindings do not match review.")
     expected = runtime["services"][service]
-    if "user" in expected:
+    if "command" in expected:
         # Docker inspect must corroborate the fixed hardened HTTPD profile.
         cfg = item.get("Config", {})
         host = item.get("HostConfig", {})
@@ -168,6 +195,28 @@ def verify_container(call, compose, service, runtime, expected_id, project):
                 or set(tmp) != {"/tmp"}
                 or set(tmp["/tmp"].split(",")) != set(expected["tmpfs"][0].split(":", 1)[1].split(","))):
             raise ValueError("Runtime hardening does not match the approved fixed profile.")
+    if image_metadata is not None:
+        cfg = item.get("Config", {})
+        host = item.get("HostConfig", {})
+        if (cfg.get("User") != expected.get("user")
+                or (cfg.get("Entrypoint") or []) != image_metadata["entrypoint"]
+                or (cfg.get("Cmd") or []) != expected.get("command", image_metadata["cmd"])
+                or host.get("ReadonlyRootfs") is not expected["read_only"]
+                or host.get("Privileged") is not False
+                or set(host.get("CapDrop") or []) != {"ALL"} or host.get("CapAdd")
+                or sorted((host.get("SecurityOpt") or [])) not in (
+                    ["no-new-privileges:true"], ["no-new-privileges"])
+                or not isinstance(item.get("Mounts"), list)
+                or any(m.get("Type") != "tmpfs" or m.get("Destination") != "/tmp"
+                       for m in item["Mounts"])
+                or ("command" not in expected and (item["Mounts"] or host.get("Tmpfs")))):
+            raise ValueError("Runtime differs from the evidence-bound non-root profile.")
+    if "mem_limit" in expected:
+        host = item.get("HostConfig", {})
+        if (host.get("Memory") != BOUNDED_RESOURCES["mem_limit"]
+                or host.get("NanoCpus") != int(BOUNDED_RESOURCES["cpus"] * 10**9)
+                or host.get("PidsLimit") != BOUNDED_RESOURCES["pids_limit"]):
+            raise ValueError("Runtime resource limits differ from the operator-side policy.")
     return ids[0]
 
 
@@ -182,6 +231,12 @@ def write_receipt(path, receipt):
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def read_bytes_canonical(path):
+    if path.resolve(strict=True) != path:
+        raise ValueError("Noncanonical reviewed artifact.")
+    return small_regular(path)
 
 
 def require_compatible_cycle(workspace, status):
@@ -216,11 +271,20 @@ def require_compatible_cycle(workspace, status):
             raise ValueError("Archived iteration evidence changed.")
     if sha(small_regular(active_review)) != hashes.get("review_result.json"):
         raise ValueError("Published review changed after the final iteration.")
+    result = read(active_review)
+    if "hypothesis_sha256" in result:
+        from design_hypothesis import catalog
+        h = result["hypothesis_sha256"]
+        if (not isinstance(h, str) or hashes.get("design_hypothesis.json") != h
+                or sha(read_bytes_canonical(last / "design_hypothesis.json")) != h
+                or sha(read_bytes_canonical(workspace / PIPELINE_REL / "generated/design_hypothesis.json")) != h
+                or result.get("capabilities_catalog_sha256") != catalog()[1]):
+            raise ValueError("Reviewed hypothesis or capabilities catalog changed.")
 
 
 def run_setup(workspace, approved_compose, digest_image, health_profile, receipt_file,
               *, keep_running=False, docker_sudo=False, call_factory=None, health_runner=None,
-              probe_catalog=None):
+              probe_catalog=None, image_evidence_path=None, bounded_resources=False, experiment_approval_path=None):
     """Run only after an operator explicitly invokes this operation.
 
     approved_compose must be an independently reviewed, external copy of the
@@ -244,13 +308,48 @@ def run_setup(workspace, approved_compose, digest_image, health_profile, receipt
     if status["setup"] != "not_reported":
         raise ValueError("This request already has published evidence; do not overwrite it.")
     require_compatible_cycle(root, status)
+    review_path = root / PIPELINE_REL / "review_result.json"
+    review = unique_json(small_regular(review_path))
+    evidence_hash = review.get("image_evidence_sha256")
+    evidence_dir = root / PIPELINE_REL / "technical_evidence"
+    image_evidence = None
+    if evidence_hash is not None or evidence_dir.exists() or evidence_dir.is_symlink() or image_evidence_path is not None:
+        if evidence_hash is None or image_evidence_path is None:
+            raise ValueError("Evidence-bound review requires the same external technical bundle at setup.")
+        from image_inspector import load_bundle
+        image_evidence, supplied_hash = load_bundle(image_evidence_path, root)
+        if supplied_hash != evidence_hash:
+            raise ValueError("Technical evidence bundle hash differs from review.")
     _, approved = external_file(approved_compose, root)
     _, profile_raw = external_file(health_profile, root)
     destination = external_destination(receipt_file, root)
     if sha(approved) != status["candidate_sha256"]:
         raise ValueError("Operator-approved bytes differ from the reviewed candidate.")
+    experiment_approval_hash = None
+    if "hypothesis_sha256" in review:
+        if experiment_approval_path is None or not bounded_resources or keep_running:
+            raise ValueError("Experiment candidate requires separate bounded experiment approval.")
+        _, approval_raw = external_file(experiment_approval_path, root)
+        approval = unique_json(approval_raw)
+        if (not isinstance(approval, dict) or type(approval.get("schema_version")) is not int
+                or approval["schema_version"] != 1
+                or approval.get("approval") != "explicit_operator_invocation"
+                or any(approval.get(k) != status[k] for k in ("request_id", "request_sha256", "candidate_sha256"))
+                or approval.get("hypothesis_sha256") != review["hypothesis_sha256"]
+                or approval.get("catalog_sha256") != review["capabilities_catalog_sha256"]
+                or approval.get("bundle_sha256") != evidence_hash
+                or approval.get("image_digest") != digest_image
+                or approval.get("profile_sha256") != sha(profile_raw)
+                or not isinstance(approval.get("experiment_id"), str)
+                or type(approval.get("round")) is not int or approval["round"] not in range(1, 4)):
+            raise ValueError("Experiment approval does not bind the reviewed candidate and independent inputs.")
+        experiment_approval_hash = sha(approval_raw)
+    elif experiment_approval_path is not None:
+        raise ValueError("Experiment approval requires an experiment-reviewed hypothesis.")
     profile = unique_json(profile_raw)
-    service, image, runtime = prepare_config(approved, digest_image, profile)
+    service, image, runtime = prepare_config(approved, digest_image, profile, image_evidence=image_evidence)
+    if bounded_resources:
+        runtime["services"][service].update(BOUNDED_RESOURCES)
     if not profile.get("readiness"):
         raise ValueError("At least one independent readiness check is required.")
     # Resolve before any Docker action. The optional catalog is an internal
@@ -304,6 +403,12 @@ def run_setup(workspace, approved_compose, digest_image, health_profile, receipt
         "operator_cleanup_command": cleanup_command,
     }
     metadata = receipt["supervised_setup"]
+    if bounded_resources:
+        metadata["resource_limits"] = dict(BOUNDED_RESOURCES)
+    if experiment_approval_hash is not None:
+        metadata["experiment_approval_sha256"] = experiment_approval_hash
+    if evidence_hash is not None:
+        metadata["image_evidence_sha256"] = evidence_hash
     # An interrupted process leaves a pending receipt rather than silently
     # reusing the same receipt path.
     with destination.open("x", encoding="utf-8") as stream:
@@ -325,18 +430,26 @@ def run_setup(workspace, approved_compose, digest_image, health_profile, receipt
         if workflow_status(root) != status:
             raise ValueError("Request changed after preflight.")
         require_compatible_cycle(root, status)
+        if experiment_approval_hash is not None and sha(external_file(experiment_approval_path, root)[1]) != experiment_approval_hash:
+            raise ValueError("Experiment approval changed after reservation.")
         pinned = inspect_image(call, digest_image)
         original = inspect_image(call, image)
         identity = pinned["Id"]
         if original["Id"] != identity:
             raise ValueError("Local image tag and approved digest have different identities.")
+        if image_evidence is not None:
+            from image_inspector import metadata_from_inspect, json_bytes
+            if (identity != image_evidence["metadata"]["image_id"]
+                    or metadata_from_inspect(json_bytes([original]), image) != image_evidence["metadata"]):
+                raise ValueError("Local image identity or metadata changed after inspection.")
         # No pull/build; the independently verified digest must already exist.
         metadata["stage"] = "startup"
         write_receipt(destination, receipt)
         attempted = True
         compose("up", "--detach", "--no-build", "--pull", "never", timeout=120)
         metadata["stage"] = "identity"
-        container_id = verify_container(call, compose, service, runtime, identity, project)
+        container_id = verify_container(call, compose, service, runtime, identity, project,
+                                        image_metadata=image_evidence["metadata"] if image_evidence else None)
         metadata["image_identity"] = "verified"
         metadata["image_id"] = identity
         metadata["stage"] = "readiness"
@@ -352,7 +465,8 @@ def run_setup(workspace, approved_compose, digest_image, health_profile, receipt
         # Recheck identity after the probes; don't attribute another service's
         # response to the approved application.
         metadata["stage"] = "identity"
-        if verify_container(call, compose, service, runtime, identity, project) != container_id:
+        if verify_container(call, compose, service, runtime, identity, project,
+                                        image_metadata=image_evidence["metadata"] if image_evidence else None) != container_id:
             raise ValueError("Container changed during verification.")
         verified = True
         metadata["stage"] = "readiness"
@@ -388,7 +502,24 @@ def run_setup(workspace, approved_compose, digest_image, health_profile, receipt
                 metadata["stage"] = "version"
     except (Exception, KeyboardInterrupt) as exc:
         # Keep diagnosis in the private receipt, not arbitrary logs.
-        receipt["operator_failure_code"] = getattr(exc, "code", "operational_check_failed")
+        receipt["operator_failure_code"] = ("interrupted" if isinstance(exc, KeyboardInterrupt)
+                                            else getattr(exc, "code", "operational_check_failed"))
+        observation = exc if isinstance(exc, RuntimeNotRunning) else None
+        # Compose up may itself return an error after the reviewed container
+        # exits. Gather only a bounded identity-checked process-state record.
+        if (observation is None and attempted and metadata["stage"] == "startup"
+                and not isinstance(exc, KeyboardInterrupt) and
+                getattr(exc, "code", None) == "docker_command_failed"):
+            try:
+                verify_container(call, compose, service, runtime, identity, project,
+                                 image_metadata=image_evidence["metadata"] if image_evidence else None)
+            except RuntimeNotRunning as observed:
+                observation = observed
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+                pass
+        if observation is not None:
+            receipt["operator_failure_code"] = observation.code
+            receipt["runtime_observation"] = observation.observation
         # Record stage, not arbitrary logs or exception text.
         if metadata["stage"] == "identity":
             verified = False
@@ -421,17 +552,22 @@ def run_setup(workspace, approved_compose, digest_image, health_profile, receipt
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, required=True)
+    parser.add_argument("--image-evidence", type=Path, help="Same independent bundle used at review.")
     parser.add_argument("--approved-compose", type=Path, required=True)
     parser.add_argument("--image-digest", required=True)
     parser.add_argument("--health-profile", type=Path, required=True)
     parser.add_argument("--receipt-file", type=Path, required=True)
     parser.add_argument("--keep-running", action="store_true")
+    parser.add_argument("--bounded-resources", action="store_true", help="Operator L1 test resource ceiling, no agent-defined limits.")
+    parser.add_argument("--experiment-approval", type=Path, help="Independent approval bound to an experiment hypothesis.")
     parser.add_argument("--docker-sudo", action="store_true",
                         help="Operator-only: use existing sudo authorization for fixed Docker CLI calls.")
     args = parser.parse_args(argv)
     try:
         receipt = run_setup(args.workspace, args.approved_compose, args.image_digest,
-                            args.health_profile, args.receipt_file, keep_running=args.keep_running, docker_sudo=args.docker_sudo)
+                            args.health_profile, args.receipt_file, keep_running=args.keep_running, docker_sudo=args.docker_sudo,
+                            image_evidence_path=args.image_evidence, bounded_resources=args.bounded_resources,
+                            experiment_approval_path=args.experiment_approval)
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
         parser.exit(1, f"ERRORE setup supervisionato: {exc}\n")
     print(json.dumps(receipt, indent=2), flush=True)

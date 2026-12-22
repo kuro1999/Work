@@ -34,7 +34,7 @@ FEEDBACK_PROMPT = (
 )
 
 
-def run_designer(workspace: Path, prompt=DESIGN_PROMPT):
+def run_designer(workspace: Path, prompt=DESIGN_PROMPT, *, timeout=None):
     if os.geteuid() == 0:
         raise ValueError("OpenCode non deve essere eseguito come root.")
     command = [
@@ -46,7 +46,7 @@ def run_designer(workspace: Path, prompt=DESIGN_PROMPT):
         "--prompt",
         prompt,
     ]
-    subprocess.run(command, cwd=workspace, stdout=sys.stderr, check=True)
+    subprocess.run(command, cwd=workspace, stdout=sys.stderr, check=True, timeout=timeout)
 
 
 def run_operator_workflow(workspace: Path, args=None, *, review=False, quiet=False):
@@ -93,6 +93,12 @@ def run_supervised_setup(workspace: Path, args):
         "--health-profile", str(args.health_profile),
         "--receipt-file", str(args.receipt_file),
     ]
+    if getattr(args, "image_evidence", None):
+        command.extend(["--image-evidence", str(args.image_evidence)])
+    if getattr(args, "experiment_approval", None):
+        command.extend(["--experiment-approval", str(args.experiment_approval)])
+    if getattr(args, "bounded_resources", False):
+        command.append("--bounded-resources")
     if args.keep_running:
         command.append("--keep-running")
     if args.docker_sudo:
@@ -100,7 +106,7 @@ def run_supervised_setup(workspace: Path, args):
     subprocess.run(command, check=True)
 
 
-def run_demo_design_flow(workspace: Path, args):
+def run_demo_design_flow(workspace: Path, args, *, experiment=None):
     from environment_pipeline.repair_loop import run_demo_cycle
     from environment_pipeline.demo_policy import parse_image
     workspace = workspace.resolve(strict=True)
@@ -111,6 +117,21 @@ def run_demo_design_flow(workspace: Path, args):
         profile = args.health_profile.resolve(strict=True)
         if profile.is_relative_to(workspace):
             raise ValueError("Profilo health indipendente richiesto fuori dalla workspace.")
+
+    bundle = None
+    bundle_hash = None
+    designer = experiment["designer"] if experiment is not None else run_designer
+    evidence_path = getattr(args, "image_evidence", None)
+    if evidence_path:
+        from environment_pipeline.image_inspector import load_bundle
+        from environment_pipeline.evidence_workflow import EvidenceWorkflow
+        bundle, bundle_hash = load_bundle(evidence_path, workspace)
+        if args.operator_reviewed_image != [bundle["metadata"]["image"]]:
+            raise ValueError("L'evidenza deve riferirsi all'unica immagine revisionata.")
+        maximum = getattr(args, "max_evidence_requests", None)
+        broker = EvidenceWorkflow(workspace, bundle, bundle_hash, designer,
+                                  maximum=3 if maximum is None else maximum,
+                                  previous_kinds=experiment["previous_kinds"] if experiment is not None else ())
 
     def offline_review(root):
         pipeline = root / PIPELINE_REL
@@ -124,9 +145,40 @@ def run_demo_design_flow(workspace: Path, args):
             command.extend(["--operator-reviewed-image", image])
         if profile:
             command.extend(["--health-profile", str(profile)])
+        if bundle is not None:
+            if load_bundle(evidence_path, workspace)[1] != bundle_hash:
+                raise ValueError("Il bundle operatore è cambiato durante il design.")
+            broker.verify_archive()
+            command.extend(["--image-evidence", str(evidence_path.absolute())])
+        if experiment is not None:
+            if bundle is None:
+                raise ValueError("Experiment requires an independent image bundle.")
+            command.append("--require-hypothesis")
+            refs = ["image_metadata", *sorted(broker.records)]
+            if experiment["prior_runtime"]:
+                refs.append("prior_runtime")
+            for ref in refs:
+                command.extend(["--hypothesis-ref", ref])
         subprocess.run(command, check=True)
-    return run_demo_cycle(workspace, args.operator_reviewed_image,
-                          args.max_attempts or 3, run_designer, offline_review)
+        if bundle is not None:
+            from environment_pipeline.repair_loop import canonical_file
+            result = json.loads(canonical_file(pipeline / "review_result.json"))
+            if result.get("image_evidence_sha256") != bundle_hash:
+                raise ValueError("La review non è legata al bundle tecnico.")
+    if bundle is None:
+        return run_demo_cycle(workspace, args.operator_reviewed_image,
+                              args.max_attempts or 3, run_designer, offline_review)
+    try:
+        if experiment is not None:
+            from environment_pipeline.design_hypothesis import hypothesis_prompt
+            return run_demo_cycle(workspace, args.operator_reviewed_image, args.max_attempts,
+                                  broker, offline_review, image_evidence=bundle,
+                                  require_hypothesis=True, on_attempt=experiment["on_attempt"],
+                                  prompt_suffix=hypothesis_prompt() + experiment["prompt_suffix"])
+        return run_demo_cycle(workspace, args.operator_reviewed_image, args.max_attempts or 3,
+                              broker, offline_review, image_evidence=bundle)
+    finally:
+        broker.finish()
 
 
 def run_design_flow(workspace: Path, args):
@@ -176,7 +228,11 @@ def run_feedback(workspace: Path):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--experiment" in argv or any(arg.startswith("--experiment=") for arg in argv):
+        from environment_pipeline.experiment_workflow import main as experiment_main
+        return experiment_main(argv)
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Per esperimenti persistenti: --experiment DIRECTORY --help")
 
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--cve", type=str.upper)
@@ -204,6 +260,9 @@ def main(argv=None):
         "--supervised-setup", action="store_true",
         help="Avvia un demo mantenuto e approvato indipendentemente, usando un digest locale.",
     )
+    parser.add_argument("--image-evidence", type=Path, help="Bundle tecnico indipendente per demo design e setup.")
+    parser.add_argument("--max-evidence-requests", type=int, choices=range(1, 4),
+                        help="Solo demo design con bundle tecnico; default 3.")
     parser.add_argument("--approved-compose", type=Path)
     parser.add_argument("--image-digest")
     parser.add_argument("--keep-running", action="store_true")
@@ -230,6 +289,11 @@ def main(argv=None):
 
     if (args.design or args.feedback) and os.geteuid() == 0:
         parser.error("Non eseguire le fasi agentiche come root.")
+    if args.max_evidence_requests is not None and not (args.demo and args.design and args.image_evidence):
+        parser.error("--max-evidence-requests richiede --demo --design --image-evidence.")
+    if args.image_evidence is not None and not ((args.demo and args.design) or
+                                                 (args.workspace and args.supervised_setup)):
+        parser.error("--image-evidence richiede --demo --design oppure --workspace --supervised-setup.")
     if args.max_attempts is not None and not (args.demo and args.design):
         parser.error("--max-attempts richiede --demo --design.")
     if args.docker_sudo and not args.supervised_setup:

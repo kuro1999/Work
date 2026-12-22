@@ -89,6 +89,11 @@ def workflow_status(workspace):
     }
     if review and review.get("review_policy") == "supervised_demo_v2":
         result["review_policy"] = review["review_policy"]
+        if "image_evidence_sha256" in review:
+            h = review["image_evidence_sha256"]
+            if not isinstance(h, str) or len(h) != 64 or any(c not in "0123456789abcdef" for c in h):
+                raise ValueError("Invalid technical evidence hash.")
+            result["image_evidence_sha256"] = h
     if isinstance(supervised, dict):
         result["supervised_setup"] = {
             key: supervised.get(key) for key in
@@ -179,6 +184,11 @@ def publish_supervised_result(workspace, receipt_path):
         ):
             raise ValueError("Invalid supervised setup binding.")
         safe[key] = value
+    technical_hash = status.get("image_evidence_sha256")
+    if technical_hash is not None or "image_evidence_sha256" in metadata:
+        if technical_hash is None or metadata.get("image_evidence_sha256") != technical_hash:
+            raise ValueError("Receipt technical evidence binding differs from review.")
+        safe["image_evidence_sha256"] = technical_hash
     result["supervised_setup"] = safe
     result["verification"] = (
         "request and candidate hashes match; operator-side runtime checks "

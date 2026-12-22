@@ -87,7 +87,8 @@ def verify_review(paths):
     return binding, findings, semantic_digest(raw)
 
 
-def run_demo_cycle(workspace, approved_images, max_attempts, design, review):
+def run_demo_cycle(workspace, approved_images, max_attempts, design, review, *, image_evidence=None,
+                   require_hypothesis=False, on_attempt=None, prompt_suffix=""):
     """Run a new, explicit demo experiment; safe stop on interruption.
 
     Callbacks run the existing agent and offline reviewer. Starting a new
@@ -110,6 +111,8 @@ def run_demo_cycle(workspace, approved_images, max_attempts, design, review):
         "deployment_request.json": generated / "deployment_request.json",
         "review_result.json": pipeline / "review_result.json",
     }
+    if require_hypothesis:
+        paths["design_hypothesis.json"] = generated / "design_hypothesis.json"
     history = pipeline / "iterations"
     if exists(history) or any(exists(paths[name]) for name in
                               ("deployment_request.json", "review_result.json")) or exists(pipeline / "deployment_result.json"):
@@ -123,7 +126,8 @@ def run_demo_cycle(workspace, approved_images, max_attempts, design, review):
     })
     base_prompt = (
         "Leggi la scheda applicativa e procedi secondo le istruzioni dell'Environment Designer. "
-        + contract_prompt(approved_images)
+        + contract_prompt(approved_images, image_evidence=image_evidence)
+        + prompt_suffix
     )
     prompt = base_prompt
     seen_requests, seen_candidates = set(), set()
@@ -135,9 +139,11 @@ def run_demo_cycle(workspace, approved_images, max_attempts, design, review):
             "attempt": attempt, "started_at_utc": datetime.now(timezone.utc).isoformat(),
         })
         try:
-            design(workspace, prompt)
-            if not exists(paths["deployment_request.json"]):
-                terminal = "request_not_created"
+            if on_attempt is not None:
+                on_attempt()
+            design_state = design(workspace, prompt)
+            if design_state is not None or not exists(paths["deployment_request.json"]):
+                terminal = design_state or "request_not_created"
                 hashes = snapshot(paths, target)
                 write_json(target / "attempt.json", {"attempt": attempt, "state": terminal,
                            "artifact_sha256": hashes})
@@ -150,10 +156,19 @@ def run_demo_cycle(workspace, approved_images, max_attempts, design, review):
             hashes = snapshot(paths, target)
             if hashes.get("compose.yaml") != binding["candidate_sha256"] or hashes.get("deployment_request.json") != binding["request_sha256"]:
                 raise ValueError("Artifacts changed during archival.")
+            if require_hypothesis:
+                reviewed = unique_json(canonical_file(paths["review_result.json"]))
+                if ("hypothesis_sha256" not in reviewed or
+                        reviewed["hypothesis_sha256"] != hashes.get("design_hypothesis.json")):
+                    raise ValueError("Hypothesis changed after review.")
             repeated_request = binding["request_id"] in seen_requests
-            repeated_candidate = semantic in seen_candidates
+            # A hypothesis-only finding may be repaired without changing the
+            # Compose. Distinguish the reviewed declaration in that case.
+            comparison = (semantic, hashes.get("design_hypothesis.json")) if require_hypothesis and any(
+                f["code"].startswith("hypothesis_") for f in findings) else semantic
+            repeated_candidate = comparison in seen_candidates
             seen_requests.add(binding["request_id"])
-            seen_candidates.add(semantic)
+            seen_candidates.add(comparison)
             if repeated_request:
                 terminal = "repeated_request"
             elif repeated_candidate:
@@ -187,7 +202,7 @@ def run_demo_cycle(workspace, approved_images, max_attempts, design, review):
                       + ". Correggi solo le incompatibilità correggibili, conserva le "
                       "protezioni necessarie, modifica gli artefatti motivando le modifiche, "
                       "richiedi una NUOVA revisione tramite il plugin. Non avviare alcun ambiente.")
-        except (OSError, ValueError, TypeError, RecursionError, subprocess.CalledProcessError, KeyboardInterrupt):
+        except (OSError, ValueError, TypeError, RecursionError, subprocess.SubprocessError, KeyboardInterrupt):
             # A partially completed attempt is preserved for human inspection.
             # Never continue automatically after interruption or binding errors.
             if not (target / "attempt.json").exists():
