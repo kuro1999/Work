@@ -88,7 +88,11 @@ def local_port(value):
     }
 
 
-def review(config, operator_reviewed_images=()):
+def review(config, operator_reviewed_images=(), *, supervised=False):
+    if supervised:
+        from demo_policy import assess_demo
+        findings, normalized, _ = assess_demo(config, operator_reviewed_images, local_port)
+        return findings, normalized
     findings = []
     normalized = {"services": {}}
 
@@ -209,7 +213,7 @@ def review(config, operator_reviewed_images=()):
     return findings, normalized
 
 
-def review_health_profile(profile, normalized):
+def review_health_profile(profile, normalized, *, demo_image=None):
     # Same schema and deterministic binding checks as the reference lab.
     # The caller supplies review data for the approved supported app, not
     # entries from the private reference dataset. No probes are executed.
@@ -222,7 +226,7 @@ def review_health_profile(profile, normalized):
             "Existing lab/health_checks.py or launcher_support.py not found."
         )
     sys.path.insert(0, str(lab))
-    from health_checks import validate_profiles, validate_bindings
+    from health_checks import validate_profiles, validate_bindings, VERSION_PROBES
     from launcher_support import LabError
 
     try:
@@ -235,7 +239,19 @@ def review_health_profile(profile, normalized):
                 "Expected a single reviewed application profile using the existing schema."
             )
         validate_profiles({"review": {}}, {"review": profile}, {})
-        validate_bindings(profile, normalized)
+        bindings = normalized
+        if demo_image is not None:
+            from demo_policy import bind_demo_probe
+            services = normalized["services"]
+            if len(services) != 1:
+                raise ValueError("Expected one reviewed demo service.")
+            actual = next(iter(services))
+            probe = bind_demo_probe(demo_image, profile, actual, VERSION_PROBES)
+            if probe is not None:
+                # The lab validator checks the legacy service name. Adapt only
+                # its validation view, never the candidate or runtime service.
+                bindings = {"services": {probe[0]: services[actual]}}
+        validate_bindings(profile, bindings)
     except (LabError, ValueError, KeyError, TypeError):
         return "review_required"
     return "schema_and_bindings_ok"
@@ -460,6 +476,8 @@ def publish(root, name, result):
 def main(argv=None, *, emit=True):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument("--supervised-policy", action="store_true",
+                        help="Use the strict shared maintained-demo compatibility policy.")
     parser.add_argument(
         "--operator-reviewed-image",
         action="append",
@@ -489,12 +507,33 @@ def main(argv=None, *, emit=True):
         parser.error("--operator-result and --publish require --request.")
     try:
         raw = small_regular(args.candidate)
-        config = yaml.load(raw, Loader=UniqueLoader)
-        findings, normalized = review(config, args.operator_reviewed_image)
+        if args.supervised_policy and args.operator_result:
+            parser.error("--supervised-policy is for offline review, not legacy evidence import.")
+        try:
+            config = yaml.load(raw, Loader=UniqueLoader)
+        except (yaml.YAMLError, ValueError, RecursionError):
+            if not args.supervised_policy:
+                raise
+            from demo_policy import finding
+            findings = [finding("invalid_yaml", "Compose YAML is invalid; correct syntax without weakening protections.", retryable=True)]
+            normalized = {"services": {}}
+        else:
+            findings, normalized = review(config, args.operator_reviewed_image,
+                                          supervised=args.supervised_policy)
         profile_result = "not_supplied"
         if args.health_profile:
-            profile = json.loads(small_regular(args.health_profile))
-            profile_result = review_health_profile(profile, normalized)
+            if args.supervised_policy and findings:
+                # A malformed or incomplete candidate cannot be matched to the
+                # operator's profile yet. Recheck once structural review passes.
+                profile_result = "deferred_until_structural_review"
+            else:
+                profile = json.loads(small_regular(args.health_profile))
+                demo_image = (next(iter(config["services"].values()))["image"]
+                              if args.supervised_policy else None)
+                profile_result = review_health_profile(profile, normalized, demo_image=demo_image)
+                if args.supervised_policy and profile_result != "schema_and_bindings_ok":
+                    from demo_policy import finding
+                    findings.append(finding("health_profile_review", "Independent health profile schema or bindings require operator review."))
         result = {
             "candidate_sha256": hashlib.sha256(raw).hexdigest(),
             "structural_review": (
@@ -506,6 +545,9 @@ def main(argv=None, *, emit=True):
             "authorization": "requires_independent_operator_review",
             "limitations": "Offline subset review, not proof of safety, support, or runtime behavior.",
         }
+        if args.supervised_policy:
+            from demo_policy import POLICY_ID
+            result["review_policy"] = POLICY_ID
         if args.request:
             root, binding = bind_request(
                 args.candidate, args.request, result["candidate_sha256"]

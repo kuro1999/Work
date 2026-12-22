@@ -64,10 +64,12 @@ def workflow_status(workspace):
 
     health = "not_reported"
 
+    supervised = None
     if evidence:
         if evidence.get("source") != "operator_supplied_result":
             raise ValueError("Invalid evidence source.")
 
+        supervised = evidence.get("supervised_setup")
         health = evidence.get("health", {}).get(
             "state", "unknown"
         )
@@ -77,7 +79,7 @@ def workflow_status(workspace):
         ):
             raise ValueError("Invalid reported health state.")
 
-    return {
+    result = {
         **binding,
         "structural_review": structural,
         "approval": "requires_independent_operator_review",
@@ -85,6 +87,15 @@ def workflow_status(workspace):
         "health": health,
         "execution_by_workflow": "not_executed",
     }
+    if review and review.get("review_policy") == "supervised_demo_v2":
+        result["review_policy"] = review["review_policy"]
+    if isinstance(supervised, dict):
+        result["supervised_setup"] = {
+            key: supervised.get(key) for key in
+            ("stage", "image_identity", "application_version", "cleanup")
+        }
+        result["setup"] = "supervised_operator_reported"
+    return result
 
 
 def record_operator_decision(workspace, destination, decision):
@@ -120,6 +131,60 @@ def record_operator_decision(workspace, destination, decision):
         json.dump(result, stream, indent=2)
         stream.write("\n")
 
+    return result
+
+
+def publish_supervised_result(workspace, receipt_path):
+    """Import an operator-side supervised setup receipt, never execute Docker."""
+    from compose_review import publish, summarize_operator_result
+
+    root = workspace.resolve(strict=True)
+    status = workflow_status(root)
+    if status["setup"] != "not_reported":
+        raise ValueError("Evidence already published.")
+    binding = {key: status[key] for key in
+               ("request_id", "request_sha256", "candidate_sha256")}
+    result = summarize_operator_result(receipt_path, root, binding)
+    raw = small_regular(receipt_path)
+    if hashlib.sha256(raw).hexdigest() != result["source_sha256"]:
+        raise ValueError("Receipt changed during import.")
+    receipt = unique_json(raw)
+    # Do not publish raw paths, commands, logs or credentials. Existing
+    # workflow_status still identifies this as operator-reported evidence.
+    metadata = receipt.get("supervised_setup", {})
+    if not isinstance(metadata, dict):
+        raise ValueError("Invalid supervised setup evidence.")
+    allowed = {
+        "scope": {"operator_approved_maintained_demo"},
+        "approval": {"explicit_operator_invocation"},
+        "stage": {"preflight", "startup", "identity", "readiness", "version", "complete"},
+        "image_identity": {"not_assessed", "verified", "failed"},
+        "application_version": {"not_assessed", "verified", "failed"},
+        "cleanup": {"not_required", "removed", "kept_by_operator", "failed"},
+    }
+    safe = {}
+    for key, values in allowed.items():
+        value = metadata.get(key)
+        if not isinstance(value, str) or value not in values:
+            raise ValueError("Invalid supervised setup evidence.")
+        safe[key] = value
+    if result["health"]["state"] == "ok" and (
+        safe["stage"] != "complete" or safe["image_identity"] != "verified"
+    ):
+        raise ValueError("Health success lacks verified runtime identity.")
+    for key in ("profile_sha256", "runtime_compose_sha256"):
+        value = metadata.get(key)
+        if not isinstance(value, str) or len(value) != 64 or any(
+            ch not in "0123456789abcdef" for ch in value
+        ):
+            raise ValueError("Invalid supervised setup binding.")
+        safe[key] = value
+    result["supervised_setup"] = safe
+    result["verification"] = (
+        "request and candidate hashes match; operator-side runtime checks "
+        "reported; not independently repeated by reviewer"
+    )
+    publish(root, "deployment_result.json", result)
     return result
 
 

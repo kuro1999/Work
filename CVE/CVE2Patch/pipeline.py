@@ -4,6 +4,7 @@
 import argparse
 import csv
 import json
+import os
 from dataclasses import asdict
 from pathlib import Path
 import subprocess
@@ -34,6 +35,8 @@ FEEDBACK_PROMPT = (
 
 
 def run_designer(workspace: Path, prompt=DESIGN_PROMPT):
+    if os.geteuid() == 0:
+        raise ValueError("OpenCode non deve essere eseguito come root.")
     command = [
         "opencode",
         "mini",
@@ -78,6 +81,52 @@ def run_operator_workflow(workspace: Path, args=None, *, review=False, quiet=Fal
         check=True,
         stdout=subprocess.DEVNULL if quiet else None,
     )
+
+
+def run_supervised_setup(workspace: Path, args):
+    command = [
+        sys.executable,
+        str(ROOT / "environment_pipeline" / "supervised_setup.py"),
+        "--workspace", str(workspace),
+        "--approved-compose", str(args.approved_compose),
+        "--image-digest", args.image_digest,
+        "--health-profile", str(args.health_profile),
+        "--receipt-file", str(args.receipt_file),
+    ]
+    if args.keep_running:
+        command.append("--keep-running")
+    if args.docker_sudo:
+        command.append("--docker-sudo")
+    subprocess.run(command, check=True)
+
+
+def run_demo_design_flow(workspace: Path, args):
+    from environment_pipeline.repair_loop import run_demo_cycle
+    from environment_pipeline.demo_policy import parse_image
+    workspace = workspace.resolve(strict=True)
+    for image in args.operator_reviewed_image:
+        parse_image(image)
+    profile = None
+    if args.health_profile:
+        profile = args.health_profile.resolve(strict=True)
+        if profile.is_relative_to(workspace):
+            raise ValueError("Profilo health indipendente richiesto fuori dalla workspace.")
+
+    def offline_review(root):
+        pipeline = root / PIPELINE_REL
+        command = [
+            sys.executable, str(ROOT / "environment_pipeline" / "compose_review.py"),
+            str(pipeline / "generated" / "compose.yaml"),
+            "--request", str(pipeline / "generated" / "deployment_request.json"),
+            "--publish", "--supervised-policy",
+        ]
+        for image in args.operator_reviewed_image:
+            command.extend(["--operator-reviewed-image", image])
+        if profile:
+            command.extend(["--health-profile", str(profile)])
+        subprocess.run(command, check=True)
+    return run_demo_cycle(workspace, args.operator_reviewed_image,
+                          args.max_attempts or 3, run_designer, offline_review)
 
 
 def run_design_flow(workspace: Path, args):
@@ -151,6 +200,17 @@ def main(argv=None):
     )
     actions.add_argument("--operator-result", type=Path)
     actions.add_argument("--collect-readiness", type=Path)
+    actions.add_argument(
+        "--supervised-setup", action="store_true",
+        help="Avvia un demo mantenuto e approvato indipendentemente, usando un digest locale.",
+    )
+    parser.add_argument("--approved-compose", type=Path)
+    parser.add_argument("--image-digest")
+    parser.add_argument("--keep-running", action="store_true")
+    parser.add_argument("--docker-sudo", action="store_true",
+                        help="Solo setup operatore: Docker via sudo già autorizzato; non OpenCode.")
+    parser.add_argument("--max-attempts", type=int, choices=range(1, 4),
+                        help="Solo --demo --design: tentativi complessivi, default 3.")
 
     parser.add_argument(
         "--feedback",
@@ -168,18 +228,34 @@ def main(argv=None):
 
     args = parser.parse_args(argv)
 
+    if (args.design or args.feedback) and os.geteuid() == 0:
+        parser.error("Non eseguire le fasi agentiche come root.")
+    if args.max_attempts is not None and not (args.demo and args.design):
+        parser.error("--max-attempts richiede --demo --design.")
+    if args.docker_sudo and not args.supervised_setup:
+        parser.error("--docker-sudo richiede --supervised-setup; non è disponibile all'agente.")
     if bool(args.decision) != bool(args.decision_file):
         parser.error("--decision e --decision-file devono essere utilizzati insieme.")
 
-    if bool(args.collect_readiness) != bool(args.receipt_file):
+    if args.supervised_setup:
+        if not args.workspace:
+            parser.error("--supervised-setup richiede --workspace.")
+        if not all((args.approved_compose, args.image_digest, args.health_profile, args.receipt_file)):
+            parser.error("--supervised-setup richiede --approved-compose, --image-digest, --health-profile e --receipt-file.")
+        if args.operator_reviewed_image:
+            parser.error("Il setup usa il digest indipendente, non --operator-reviewed-image.")
+    elif args.approved_compose or args.image_digest or args.keep_running:
+        parser.error("Le opzioni di setup richiedono --supervised-setup.")
+
+    if not args.supervised_setup and bool(args.collect_readiness) != bool(args.receipt_file):
         parser.error("--collect-readiness e --receipt-file devono essere utilizzati insieme.")
 
     review_options = bool(args.health_profile or args.operator_reviewed_image)
-    if review_options and not (args.design or args.review or args.operator_result):
-        parser.error("Le opzioni di revisione richiedono --design, --review o --operator-result.")
+    if review_options and not (args.design or args.review or args.operator_result or args.supervised_setup):
+        parser.error("Le opzioni di revisione richiedono --design, --review, --operator-result o --supervised-setup.")
 
-    if args.feedback and (args.design or args.decision or args.collect_readiness):
-        parser.error("--feedback è utilizzabile da solo o con --review/--operator-result.")
+    if args.feedback and (args.design or args.decision or args.collect_readiness or args.supervised_setup):
+        parser.error("--feedback è utilizzabile da solo o con --review/--operator-result; eseguilo dopo il setup.")
 
     if args.workspace is not None:
         if args.csv or args.product or args.release:
@@ -188,6 +264,8 @@ def main(argv=None):
         try:
             if args.design:
                 run_design_flow(args.workspace, args)
+            elif args.supervised_setup:
+                run_supervised_setup(args.workspace, args)
             elif args.feedback:
                 if args.review or args.operator_result:
                     run_operator_workflow(args.workspace, args, quiet=True)
@@ -231,7 +309,10 @@ def main(argv=None):
 
     if args.design:
         try:
-            run_design_flow(result.workspace, args)
+            if args.demo:
+                run_demo_design_flow(result.workspace, args)
+            else:
+                run_design_flow(result.workspace, args)
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
             parser.exit(1, f"ERRORE workflow: {exc}\n")
 

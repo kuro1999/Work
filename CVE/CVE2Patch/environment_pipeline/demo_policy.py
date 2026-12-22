@@ -1,0 +1,201 @@
+"""One fail-closed policy shared by offline demo review, prompt and setup.
+
+This is a deliberately bounded compatibility policy, not a safety certificate.
+No application release is selected here; operator approval is always required.
+"""
+import re
+
+POLICY_ID = "supervised_demo_v2"
+REPOSITORIES = {
+    "redis": "docker.io/library/redis",
+    "library/redis": "docker.io/library/redis",
+    "docker.io/library/redis": "docker.io/library/redis",
+    "httpd": "docker.io/library/httpd",
+    "library/httpd": "docker.io/library/httpd",
+    "docker.io/library/httpd": "docker.io/library/httpd",
+    "grafana/grafana": "docker.io/grafana/grafana",
+    "docker.io/grafana/grafana": "docker.io/grafana/grafana",
+    "grafana/grafana-oss": "docker.io/grafana/grafana-oss",
+    "docker.io/grafana/grafana-oss": "docker.io/grafana/grafana-oss",
+}
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
+BASE_FIELDS = {"image", "ports", "privileged", "cap_drop", "security_opt", "restart", "read_only"}
+PROFILE_FIELDS = {"user", "command", "tmpfs"}
+FORBIDDEN_FIELDS = {
+    "build", "volumes", "devices", "device_cgroup_rules", "cap_add", "network_mode",
+    "pid", "ipc", "uts", "cgroup", "cgroup_parent", "extends", "include",
+    "entrypoint", "post_start", "pre_stop", "privileged", "runtime",
+}
+SERVICE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
+
+# A single fixed non-root read-only profile for the independently maintained
+# official HTTP server demo. No arbitrary argv, user or writable path support.
+HTTPD_PROFILE = {
+    "user": "33:33",
+    "command": ["httpd", "-DFOREGROUND", "-C", "DefaultRuntimeDir /tmp", "-c", "PidFile /tmp/httpd.pid"],
+    "tmpfs": ["/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777"],
+    "read_only": True,
+    "cap_drop": ["ALL"],
+    "security_opt": ["no-new-privileges:true"],
+}
+
+
+def parse_image(value, *, pinned=False):
+    if not isinstance(value, str):
+        raise ValueError("Expected an explicit supported image reference.")
+    if "@" in value:
+        repo, _, version = value.partition("@")
+        if not DIGEST.fullmatch(version):
+            raise ValueError("Expected a complete sha256 image digest.")
+        is_digest = True
+    else:
+        repo, sep, version = value.rpartition(":")
+        if (pinned or not sep or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", version)
+                or version.lower() == "latest"):
+            raise ValueError("Expected a pinned reference or explicit non-latest release.")
+        is_digest = False
+    if repo not in REPOSITORIES:
+        raise ValueError("Image repository not supported by this demo runner.")
+    return REPOSITORIES[repo], version, is_digest
+
+
+
+# Only version probes independently supported for these demo image families.
+# The trusted lab catalog supplies the legacy service name; the application
+# command itself is constrained here to the fixed, non-mutating version probe.
+DEMO_VERSION_PROBES = {
+    "docker.io/library/httpd": ("httpd", ("httpd", "-v")),
+    "docker.io/library/redis": ("redis", ("redis-server", "--version")),
+}
+
+
+def bind_demo_probe(image, profile, actual_service, catalog):
+    """Bind the lab's fixed probe to the reviewed single-service demo.
+
+    Return legacy service, exact lab invocation, exact runtime invocation.
+    No executable, arguments, or target are accepted from the health profile.
+    A readiness profile using an exact JSON version field needs no CLI probe.
+    """
+    repo, _, _ = parse_image(image)
+    versions = profile.get("versions", [])
+    if not versions:
+        return None
+    if not isinstance(versions, list) or len(versions) != 1:
+        raise ValueError("This demo runner supports one fixed version probe.")
+    allowed = DEMO_VERSION_PROBES.get(repo)
+    entry = versions[0]
+    if allowed is None or not isinstance(entry, dict) or entry.get("probe") != allowed[0]:
+        raise ValueError("Version probe is not independently supported for this image.")
+    spec = catalog.get(allowed[0])
+    if (not isinstance(spec, (tuple, list)) or len(spec) < 3 or spec[0] != "exec"
+            or not isinstance(spec[1], str) or not SERVICE_NAME.fullmatch(spec[1])
+            or tuple(spec[2:]) != allowed[1]
+            or not SERVICE_NAME.fullmatch(actual_service)):
+        raise ValueError("Trusted lab probe differs from the supported demo probe.")
+    prefix = ("exec", "-T", "--interactive=false")
+    return spec[1], prefix + tuple(spec[1:]), prefix + (actual_service,) + tuple(spec[2:])
+
+
+
+def finding(code, reason, *, retryable=False, forbidden=False, location="compose"):
+    return {"location": location, "reason": reason, "code": code,
+            "category": "forbidden" if forbidden else "review_required",
+            "retryable": bool(retryable and not forbidden)}
+
+
+def assess_demo(config, approved_images, local_port):
+    """Return findings, normalized readiness bindings and selected profile.
+
+    Findings never authorize execution; any finding blocks setup.
+    """
+    findings = []
+    normalized = {"services": {}}
+    profile = "base"
+    def add(code, reason, **opts):
+        findings.append(finding(code, reason, **opts))
+    if not isinstance(config, dict):
+        add("compose_shape", "Expected a Compose object.", retryable=True)
+        return findings, normalized, profile
+    if set(config) != {"services"}:
+        extra = set(config) - {"services"}
+        add("top_level_fields", "Only the services key is supported; external configuration is not allowed.",
+            forbidden=bool(extra & {"include", "volumes", "secrets", "configs"}))
+        return findings, normalized, profile
+    services = config["services"]
+    if not isinstance(services, dict) or not services:
+        add("missing_service", "Expected one service mapping.", retryable=True)
+        return findings, normalized, profile
+    if len(services) != 1:
+        add("multi_service", "This demo runner does not support multiple services; human review required.")
+        return findings, normalized, profile
+    name, service = next(iter(services.items()))
+    if not isinstance(name, str) or not SERVICE_NAME.fullmatch(name) or not isinstance(service, dict):
+        add("service_shape", "Use a valid service name and mapping.", retryable=True)
+        return findings, normalized, profile
+    for field in sorted(set(service) - BASE_FIELDS - PROFILE_FIELDS):
+        forbidden = field in FORBIDDEN_FIELDS
+        # The reason is static: do not relay arbitrary YAML text to the LLM.
+        add("forbidden_field" if forbidden else "unsupported_field",
+            "A prohibited runtime field is present." if forbidden else "An unsupported runtime field requires human review.",
+            forbidden=forbidden, location="service")
+    image = service.get("image")
+    repo = None
+    try:
+        repo, _, _ = parse_image(image)
+    except ValueError:
+        add("image_not_supported", "Use an independently approved explicit image from the supported demo repositories.", location="service")
+    if image not in approved_images:
+        add("image_not_reviewed", "The exact image reference requires independent operator approval.", location="service")
+    if service.get("privileged", False) is not False:
+        add("privileged", "Privileged services are prohibited.", forbidden=True, location="service")
+    if service.get("security_opt", []) not in ([], ["no-new-privileges:true"]):
+        add("security_options", "Unrecognized security options require human review.", location="service")
+    if "cap_drop" in service and service["cap_drop"] != ["ALL"]:
+        add("capabilities", "Unrecognized capability settings require human review.", location="service")
+    if service.get("restart", "no") != "no":
+        add("restart_policy", "Use restart: no for the test lifecycle.", retryable=True, location="service")
+    if "read_only" in service and type(service["read_only"]) is not bool:
+        add("read_only_type", "read_only must be a boolean; preserve needed protection.", retryable=True, location="service")
+    if set(service) & PROFILE_FIELDS:
+        if repo == "docker.io/library/httpd" and all(service.get(k) == v for k, v in HTTPD_PROFILE.items()):
+            profile = "httpd_readonly_nonroot_v1"
+        else:
+            add("unsupported_hardening", "Custom user, command or tmpfs is not a verified profile; do not remove necessary protections.", location="service")
+    raw_ports = service.get("ports")
+    ports, seen = [], set()
+    if not isinstance(raw_ports, list) or not raw_ports:
+        add("missing_ports", "Specify at least one literal loopback TCP port.", retryable=True, location="service")
+    else:
+        for port in raw_ports:
+            try:
+                parsed = local_port(port)
+                if parsed["published"] in seen:
+                    add("duplicate_port", "Published TCP ports must be unique.", retryable=True, location="service")
+                seen.add(parsed["published"])
+                ports.append(parsed)
+            except ValueError:
+                add("invalid_port", "Use only literal 127.0.0.1 TCP port mappings.", retryable=True, location="service")
+    normalized["services"][name] = {"ports": ports}
+    return findings, normalized, profile
+
+
+def contract_prompt(approved_images):
+    """Describe exactly the supported subset; do not prescribe a safe-looking rewrite."""
+    import json
+    return (
+        "Contratto di compatibilità " + POLICY_ID + " (solo demo mantenuta): "
+        "un solo servizio; unico campo top-level services. Campi base consentiti: "
+        + ", ".join(sorted(BASE_FIELDS)) + ". Porte TCP letterali su 127.0.0.1; "
+        "privileged false, restart no, security_opt vuoto o no-new-privileges:true, "
+        "cap_drop se presente solo ALL, read_only booleano. Niente build, mount, "
+        "env, reti personalizzate, dipendenze o comandi arbitrari. Le sole immagini "
+        "esplicitamente revisionate dall'operatore sono: "
+        + json.dumps(list(approved_images), ensure_ascii=False)
+        + ". Nessuna approvazione operativa implicita. Per HTTP Server ufficiale "
+        "esiste esclusivamente il profilo non-root/read-only fisso (facoltativo solo "
+        "se appropriato per l'applicazione): " + json.dumps(HTTPD_PROFILE, ensure_ascii=False)
+        + ". Non usare altri user, command o tmpfs senza revisione indipendente. "
+        "Non rimuovere protezioni necessarie per superare una review. Se i requisiti "
+        "non sono conciliabili, segnala il limite e fermati; non improvvisare "
+        "autorizzazioni o esecuzioni. Produci Compose, README e richiesta tramite il plugin."
+    )

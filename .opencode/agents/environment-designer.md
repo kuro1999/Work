@@ -65,3 +65,20 @@ nella directory di output autorizzata.
 Lo stato di validazione deve essere not_executed in assenza di evidenze indipendenti.
 
 Rispondere in italiano.
+## Compatibilità con il setup supervisionato
+
+Per le applicazioni dimostrative destinate al setup supervisionato:
+
+- Preferire configurazioni Compose semplici, a servizio singolo.
+- Utilizzare immagini con release esplicita, approvata dall'operatore.
+- Limitare eventuali porte pubblicate all'indirizzo 127.0.0.1.
+- Non utilizzare build locali, bind mount dell'host, modalità
+  privileged o accesso al socket Docker.
+- Preferire controlli funzionali non invasivi effettuabili
+  dall'esterno del container.
+- Segnalare le configurazioni che richiedono revisione manuale,
+  motivandone la necessità.
+- Non rimuovere misure di sicurezza necessarie al solo scopo
+  di superare la revisione automatica.
+- Non considerare una configurazione automaticamente autorizzata
+  al deployment.
