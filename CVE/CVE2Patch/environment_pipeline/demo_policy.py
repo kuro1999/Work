@@ -6,6 +6,14 @@ No application release is selected here; operator approval is always required.
 import re
 
 POLICY_ID = "supervised_demo_v2"
+OFFLINE_POLICY = "maintained_project_offline_v1"
+REVIEW_SUCCESS = {
+    POLICY_ID: "compatible_awaiting_operator",
+    OFFLINE_POLICY: "offline_review_passed",
+}
+MAX_PROJECT_SERVICES = 5
+BUDGETS = {"evidence_requests": 3, "structural_attempts": 3,
+           "runtime_attempts": 3, "agent_sessions": 10}
 L1_RESOURCE_LIMITS = {"mem_limit": 512 * 1024 * 1024, "cpus": 1.0, "pids_limit": 128}
 REPOSITORIES = {
     "redis": "docker.io/library/redis",
@@ -109,30 +117,36 @@ def assess_demo(config, approved_images, local_port, *, image_evidence=None, int
 
     Findings never authorize execution; any finding blocks setup.
     """
+    def invalid(code, reason, **opts):
+        return [finding(code, reason, **opts)], {"services": {}}, "base"
+
+    if not isinstance(config, dict):
+        return invalid("compose_shape", "Expected a Compose object.", retryable=True)
+    if set(config) != {"services"}:
+        extra = set(config) - {"services"}
+        return invalid("top_level_fields", "Only the services key is supported; external configuration is not allowed.",
+                       forbidden=bool(extra & {"include", "volumes", "secrets", "configs"}))
+    services = config["services"]
+    if not isinstance(services, dict) or not services:
+        return invalid("missing_service", "Expected one service mapping.", retryable=True)
+    if len(services) != 1:
+        return invalid("multi_service", "This demo runner does not support multiple services; human review required.")
+    name, service = next(iter(services.items()))
+    if not isinstance(name, str) or not SERVICE_NAME.fullmatch(name) or not isinstance(service, dict):
+        return invalid("service_shape", "Use a valid service name and mapping.", retryable=True)
+    return _assess_service(name, service, approved_images, local_port,
+                           image_evidence=image_evidence, internal=internal)
+
+
+def _assess_service(name, service, approved_images, local_port, *, image_evidence, internal):
+    """Validate common fields after the caller has checked the document and service shape."""
     findings = []
     normalized = {"services": {}}
     profile = "base"
+
     def add(code, reason, **opts):
         findings.append(finding(code, reason, **opts))
-    if not isinstance(config, dict):
-        add("compose_shape", "Expected a Compose object.", retryable=True)
-        return findings, normalized, profile
-    if set(config) != {"services"}:
-        extra = set(config) - {"services"}
-        add("top_level_fields", "Only the services key is supported; external configuration is not allowed.",
-            forbidden=bool(extra & {"include", "volumes", "secrets", "configs"}))
-        return findings, normalized, profile
-    services = config["services"]
-    if not isinstance(services, dict) or not services:
-        add("missing_service", "Expected one service mapping.", retryable=True)
-        return findings, normalized, profile
-    if len(services) != 1:
-        add("multi_service", "This demo runner does not support multiple services; human review required.")
-        return findings, normalized, profile
-    name, service = next(iter(services.items()))
-    if not isinstance(name, str) or not SERVICE_NAME.fullmatch(name) or not isinstance(service, dict):
-        add("service_shape", "Use a valid service name and mapping.", retryable=True)
-        return findings, normalized, profile
+
     for field in sorted(set(service) - BASE_FIELDS - PROFILE_FIELDS):
         forbidden = field in FORBIDDEN_FIELDS
         # The reason is static: do not relay arbitrary YAML text to the LLM.
@@ -169,16 +183,14 @@ def assess_demo(config, approved_images, local_port, *, image_evidence=None, int
                 or type(service.get("read_only")) is not bool
                 or service.get("read_only") is False and not image_evidence["allow_writable_rootfs"]):
             add("reviewed_nonroot_profile", "Use the independently approved numeric non-root account, drop ALL capabilities, no-new-privileges and the approved root filesystem mode.", retryable=True)
-        if set(service) & {"command", "tmpfs"}:
-            if repo == "docker.io/library/httpd" and all(service.get(k) == v for k, v in HTTPD_PROFILE.items()):
-                profile = "httpd_readonly_nonroot_v1"
-            else:
-                add("unsupported_hardening", "The generic profile permits only the image's default command and no custom tmpfs.")
-        else:
-            profile = "evidence_bound_nonroot_v1"
-    elif set(service) & PROFILE_FIELDS:
+        profile = "evidence_bound_nonroot_v1"
+    overrides = {"command", "tmpfs"} if image_evidence is not None else PROFILE_FIELDS
+    if overrides.intersection(service):
         if repo == "docker.io/library/httpd" and all(service.get(k) == v for k, v in HTTPD_PROFILE.items()):
             profile = "httpd_readonly_nonroot_v1"
+        elif image_evidence is not None:
+            profile = "base"
+            add("unsupported_hardening", "The generic profile permits only the image's default command and no custom tmpfs.")
         else:
             add("unsupported_hardening", "Custom user, command or tmpfs is not a verified profile; do not remove necessary protections.", location="service")
     raw_ports = service.get("ports")
@@ -244,11 +256,11 @@ def contract_prompt(approved_images, *, image_evidence=None):
     )
 
 
-PROJECT_CAPABILITIES = {"dependent_service": "allowed", "temporary_storage": "allowed",
-                        "application_configuration": "allowed", "project_volume": "allowed"}
+PROJECT_FIELDS = {"tmpfs": "temporary_storage", "environment": "application_configuration",
+                  "volumes": "project_volume"}
+PROJECT_CAPABILITIES = dict.fromkeys(("dependent_service", *PROJECT_FIELDS.values()), "allowed")
 PROJECT_TMPFS = ["/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777"]
 PROJECT_ENV = {"TZ": {"UTC", "Etc/UTC"}, "LANG": {"C", "C.UTF-8"}}
-OFFLINE_POLICY = "maintained_project_offline_v1"
 OFFLINE_CONTRACT = (
     "Solo progettazione offline di demo mantenute. Nessun avvio autorizzato. "
     "Usa solo services e le immagini dei metadati. Un solo servizio applicativo "
@@ -258,7 +270,7 @@ OFFLINE_CONTRACT = (
     "usa image, user numerico approvato, read_only true (false solo se autorizzato), "
     "cap_drop [ALL], security_opt [no-new-privileges:true], restart 'no'. "
     "Opzionali solo se necessari: environment con TZ=UTC o Etc/UTC e LANG=C o C.UTF-8, "
-    "tmpfs ['/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777'], volumes ['/data'] "
+    f"tmpfs {PROJECT_TMPFS}, volumes ['/data'] "
     "(volume effimero di progetto). Niente altri campi. Se manca un'immagine necessaria, segnala il limite."
 )
 
@@ -271,7 +283,7 @@ def assess_project(config, evidence, local_port):
     services = config["services"]
     if not isinstance(services, dict) or not services:
         return [finding("missing_service", "Expected a service mapping.", retryable=True)]
-    if len(services) > 5:
+    if len(services) > MAX_PROJECT_SERVICES:
         return [finding("service_limit", "This demo supports at most five services.")]
     graph, public, findings = {}, [], []
     for name, service in services.items():
@@ -299,8 +311,8 @@ def assess_project(config, evidence, local_port):
         if not isinstance(image, str) or image not in evidence:
             findings.append(finding("image_not_reviewed", "Missing independent image evidence.", location=name))
             continue
-        issues, _, _ = assess_demo({"services": {name: fields}}, [image], local_port,
-                                   image_evidence=evidence[image], internal="ports" not in fields)
+        issues, _, _ = _assess_service(name, fields, [image], local_port,
+                                       image_evidence=evidence[image], internal="ports" not in fields)
         findings.extend({**issue, "location": name} for issue in issues)
         if "command" in fields:
             findings.append(finding("unsupported_override", "Keep image defaults.", location=name))
@@ -326,10 +338,7 @@ def project_resources(config):
     services = config["services"]
     result = {"dependent_service"} if len(services) > 1 else set()
     for service in services.values():
-        for key, capability in (("tmpfs", "temporary_storage"), ("volumes", "project_volume"),
-                                ("environment", "application_configuration")):
-            if key in service:
-                result.add(capability)
+        result.update(PROJECT_FIELDS[key] for key in PROJECT_FIELDS if key in service)
         if service["read_only"] is False:
             result.add("writable_rootfs")
     return result

@@ -31,7 +31,7 @@ from .compose_review import (
 )
 from .operator_workflow import workflow_status, publish_supervised_result
 
-from .demo_policy import HTTPD_PROFILE, POLICY_ID, assess_demo, bind_demo_probe
+from .demo_policy import HTTPD_PROFILE, POLICY_ID, REVIEW_SUCCESS, assess_demo, bind_demo_probe
 
 
 def external_file(path, root):
@@ -96,14 +96,14 @@ def require_compatible_cycle(workspace, status):
         return unique_json(canonical_file(path))
     summary = read(history / "summary.json")
     attempts = summary.get("attempts")
-    if (summary.get("state") != "compatible_awaiting_operator"
+    if (summary.get("state") != REVIEW_SUCCESS[POLICY_ID]
             or summary.get("execution_authorized") is not False
             or summary.get("review_policy") != POLICY_ID
             or type(attempts) is not int or not 1 <= attempts <= 3):
         raise ValueError("Design cycle did not reach compatibility; operator review required.")
     last = history / f"{attempts:03d}"
     record = read(last / "attempt.json")
-    if (record.get("state") != "compatible_awaiting_operator"
+    if (record.get("state") != REVIEW_SUCCESS[POLICY_ID]
             or any(record.get(key) != status[key] for key in
                    ("request_id", "request_sha256", "candidate_sha256"))
             or record.get("findings") != []):

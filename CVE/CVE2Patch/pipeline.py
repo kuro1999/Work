@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from environment_pipeline.demo_policy import BUDGETS, parse_image
 from environment_pipeline.prepare_environment_input import (
     prepare_environment,
     PreparationUsageError,
@@ -106,147 +107,96 @@ def run_supervised_setup(workspace: Path, args):
     subprocess.run(command, check=True)
 
 
-def run_project_review(workspace, args, experiment=None):
-    """Use the existing design loop without creating a runtime-compatible receipt."""
-    import yaml
-    from environment_pipeline.compose_review import UniqueLoader, local_port, bind_request
-    from environment_pipeline.demo_policy import OFFLINE_POLICY, assess_project, finding
-    from environment_pipeline.evidence_workflow import EvidenceWorkflow, MAX_REQUESTS
-    from environment_pipeline.image_inspector import load_bundle
-    from environment_pipeline.artifacts import canonical_file, digest, write_new, json_bytes
-    from environment_pipeline.repair_loop import run_demo_cycle
-
-    paths = [args.image_evidence, *(args.additional_image_evidence or [])]
-    from environment_pipeline.design_hypothesis import hypothesis_prompt, validate_hypothesis
-    from environment_pipeline.demo_policy import project_resources
-    opts = experiment or {}
-    broker = EvidenceWorkflow.from_paths(workspace, paths, opts.get("designer", run_designer),
-                                         previous_kinds=opts.get("previous_kinds", ()),
-                                         maximum=MAX_REQUESTS if args.max_evidence_requests is None else args.max_evidence_requests)
-    if sorted(args.operator_reviewed_image) != sorted(broker.images):
-        raise ValueError("Serve un'approvazione esatta per ogni immagine.")
-    evidence = {image: pair[0] for image, pair in broker.images.items()}
-
-    def review(root):
-        broker.verify_archive()
-        if [load_bundle(path, root)[1] for path in paths] != [p[1] for p in broker.images.values()]:
-            raise ValueError("Evidenze modificate durante il design.")
-        candidate = broker.generated / "compose.yaml"
-        raw = canonical_file(candidate)
-        _, binding = bind_request(candidate, broker.generated / "deployment_request.json", digest(raw))
-        try:
-            config = yaml.load(raw, Loader=UniqueLoader)
-            findings = assess_project(config, evidence, local_port)
-            if not findings and experiment:
-                main = next(s for s in config["services"].values() if "ports" in s)
-                if main["image"] != args.operator_reviewed_image[0]:
-                    findings.append(finding("wrong_application", "Publish only the primary image.", retryable=True))
-        except (yaml.YAMLError, ValueError, RecursionError, TypeError):
-            findings = [finding("invalid_project", "Invalid Compose document.", retryable=True)]
-        result = {**binding, "review_policy": OFFLINE_POLICY, "findings": findings,
-                  "structural_review": "findings" if findings else "no_findings_in_checked_subset",
-                  "collection_sha256": broker.bundle_sha256, "deployment": "not_executed",
-                  "authorization": "requires_independent_operator_review", "execution_authorized": False}
-        if experiment:
-            refs = ["image_metadata", *broker.records]
-            if opts["prior_runtime"]:
-                refs.append("prior_runtime")
-            resources = project_resources(config) if not findings else set()
-            permission = {"allow_writable_rootfs": any(b["allow_writable_rootfs"] for b in evidence.values())}
-            extra, hh, ch = validate_hypothesis(broker.generated / "design_hypothesis.json",
-                                               refs, permission, project=resources)
-            findings.extend(extra)
-            result.update(hypothesis_sha256=hh, capabilities_catalog_sha256=ch,
-                          structural_review="findings" if findings else "no_findings_in_checked_subset")
-        write_new(broker.pipeline / "review_result.json", json_bytes(result))
-
-    try:
-        return run_demo_cycle(workspace, args.operator_reviewed_image, args.max_attempts or 3,
-                              broker, review, project_offline=True, require_hypothesis=bool(experiment),
-                              on_attempt=opts.get("on_attempt"),
-                              prompt_suffix=(hypothesis_prompt(project=True) + opts["prompt_suffix"]
-                                             if experiment else ""))
-    finally:
-        broker.finish()
+def _review_demo(root, images, profile, evidence_path, refs):
+    """Keep the original single-service review CLI and its receipt format."""
+    pipeline = root / PIPELINE_REL
+    command = [
+        sys.executable, str(ROOT / "environment_pipeline" / "compose_review.py"),
+        str(pipeline / "generated" / "compose.yaml"),
+        "--request", str(pipeline / "generated" / "deployment_request.json"),
+        "--publish", "--supervised-policy",
+    ]
+    for image in images:
+        command.extend(["--operator-reviewed-image", image])
+    if profile:
+        command.extend(["--health-profile", str(profile)])
+    if evidence_path:
+        command.extend(["--image-evidence", str(evidence_path.absolute())])
+    if refs is not None:
+        command.append("--require-hypothesis")
+        for ref in refs:
+            command.extend(["--hypothesis-ref", ref])
+    subprocess.run(command, check=True)
 
 
 def run_demo_design_flow(workspace: Path, args, *, experiment=None):
+    from environment_pipeline.artifacts import canonical_file, json_bytes, write_new
+    from environment_pipeline.compose_review import review_project
+    from environment_pipeline.design_hypothesis import hypothesis_prompt
+    from environment_pipeline.evidence_workflow import EvidenceWorkflow, MAX_REQUESTS
     from environment_pipeline.repair_loop import run_demo_cycle
-    from environment_pipeline.demo_policy import parse_image
-    workspace = workspace.resolve(strict=True)
-    for image in args.operator_reviewed_image:
-        parse_image(image)
-    profile = None
-    if args.health_profile:
-        profile = args.health_profile.resolve(strict=True)
-        if profile.is_relative_to(workspace):
-            raise ValueError("Profilo health indipendente richiesto fuori dalla workspace.")
 
-    if getattr(args, "offline_project", False) or getattr(args, "additional_image_evidence", None):
-        if experiment is None and profile is not None:
-            raise ValueError("La revisione multiservizio è solo offline.")
-        return run_project_review(workspace, args, experiment)
-    bundle = None
-    bundle_hash = None
-    designer = experiment["designer"] if experiment is not None else run_designer
-    evidence_path = getattr(args, "image_evidence", None)
-    if evidence_path:
-        from environment_pipeline.image_inspector import load_bundle
-        from environment_pipeline.evidence_workflow import EvidenceWorkflow
-        bundle, bundle_hash = load_bundle(evidence_path, workspace)
-        if args.operator_reviewed_image != [bundle["metadata"]["image"]]:
-            raise ValueError("L'evidenza deve riferirsi all'unica immagine revisionata.")
+    workspace = workspace.resolve(strict=True)
+    images = args.operator_reviewed_image
+    for image in images:
+        parse_image(image)
+    profile = args.health_profile.resolve(strict=True) if args.health_profile else None
+    if profile and profile.is_relative_to(workspace):
+        raise ValueError("Profilo health indipendente richiesto fuori dalla workspace.")
+
+    additional = getattr(args, "additional_image_evidence", None) or []
+    project = bool(getattr(args, "offline_project", False) or additional)
+    required = experiment is not None
+    if project and not required and profile:
+        raise ValueError("La revisione multiservizio è solo offline.")
+    source = getattr(args, "image_evidence", None)
+    if (required or project) and not source:
+        raise ValueError("Experiment requires an independent image bundle.")
+    opts = experiment or {}
+    paths = [source, *additional] if source else []
+    broker = None
+    if paths:
         maximum = getattr(args, "max_evidence_requests", None)
-        broker = EvidenceWorkflow(workspace, bundle, bundle_hash, designer,
-                                  maximum=3 if maximum is None else maximum,
-                                  previous_kinds=experiment["previous_kinds"] if experiment is not None else ())
+        broker = EvidenceWorkflow.from_paths(
+            workspace, paths, opts.get("designer", run_designer),
+            maximum=MAX_REQUESTS if maximum is None else maximum,
+            previous_kinds=opts.get("previous_kinds", ()),
+        )
 
     def offline_review(root):
-        pipeline = root / PIPELINE_REL
-        command = [
-            sys.executable, str(ROOT / "environment_pipeline" / "compose_review.py"),
-            str(pipeline / "generated" / "compose.yaml"),
-            "--request", str(pipeline / "generated" / "deployment_request.json"),
-            "--publish", "--supervised-policy",
-        ]
-        for image in args.operator_reviewed_image:
-            command.extend(["--operator-reviewed-image", image])
-        if profile:
-            command.extend(["--health-profile", str(profile)])
-        if bundle is not None:
-            if load_bundle(evidence_path, workspace)[1] != bundle_hash:
-                raise ValueError("Il bundle operatore è cambiato durante il design.")
-            broker.verify_archive()
-            command.extend(["--image-evidence", str(evidence_path.absolute())])
-        if experiment is not None:
-            if bundle is None:
-                raise ValueError("Experiment requires an independent image bundle.")
-            command.append("--require-hypothesis")
+        if broker:
+            broker.verify_sources(paths)
+        refs = None
+        if required:
             refs = ["image_metadata", *sorted(broker.records)]
-            if experiment["prior_runtime"]:
+            if opts["prior_runtime"]:
                 refs.append("prior_runtime")
-            for ref in refs:
-                command.extend(["--hypothesis-ref", ref])
-        subprocess.run(command, check=True)
-        if bundle is not None:
-            from environment_pipeline.artifacts import canonical_file
-            result = json.loads(canonical_file(pipeline / "review_result.json"))
-            if result.get("image_evidence_sha256") != bundle_hash:
-                raise ValueError("La review non è legata al bundle tecnico.")
-    if bundle is None:
-        return run_demo_cycle(workspace, args.operator_reviewed_image,
-                              args.max_attempts or 3, run_designer, offline_review)
+        if project:
+            evidence = {image: pair[0] for image, pair in broker.images.items()}
+            report = review_project(broker.generated, evidence, broker.bundle_sha256,
+                                    primary=images[0] if required else None, refs=refs)
+            write_new(broker.pipeline / "review_result.json", json_bytes(report))
+        else:
+            _review_demo(root, images, profile, source, refs)
+            if broker:
+                report = json.loads(canonical_file(broker.pipeline / "review_result.json"))
+                if report.get("image_evidence_sha256") != broker.bundle_sha256:
+                    raise ValueError("La review non è legata al bundle tecnico.")
+
     try:
-        if experiment is not None:
-            from environment_pipeline.design_hypothesis import hypothesis_prompt
-            return run_demo_cycle(workspace, args.operator_reviewed_image, args.max_attempts,
-                                  broker, offline_review, image_evidence=bundle,
-                                  require_hypothesis=True, on_attempt=experiment["on_attempt"],
-                                  prompt_suffix=hypothesis_prompt() + experiment["prompt_suffix"])
-        return run_demo_cycle(workspace, args.operator_reviewed_image, args.max_attempts or 3,
-                              broker, offline_review, image_evidence=bundle)
+        if broker and sorted(images) != sorted(broker.images):
+            raise ValueError("Serve un'approvazione esatta per ogni immagine.")
+        suffix = hypothesis_prompt(project=project) + opts["prompt_suffix"] if required else ""
+        attempts = BUDGETS["structural_attempts"] if args.max_attempts is None else args.max_attempts
+        return run_demo_cycle(
+            workspace, images, attempts, broker or run_designer, offline_review,
+            image_evidence=broker.bundle if broker and not project else None,
+            project_offline=project, require_hypothesis=required,
+            on_attempt=opts.get("on_attempt"), prompt_suffix=suffix,
+        )
     finally:
-        broker.finish()
+        if broker:
+            broker.finish()
 
 
 def run_design_flow(workspace: Path, args):
@@ -333,14 +283,14 @@ def main(argv=None):
     parser.add_argument("--additional-image-evidence", type=Path, action="append",
                         help="Bundle aggiuntivo per progettazione e revisione esclusivamente offline.")
     parser.add_argument("--image-evidence", type=Path, help="Bundle tecnico indipendente per demo design e setup.")
-    parser.add_argument("--max-evidence-requests", type=int, choices=range(1, 4),
+    parser.add_argument("--max-evidence-requests", type=int, choices=range(1, BUDGETS["evidence_requests"] + 1),
                         help="Solo demo design con bundle tecnico; default 3.")
     parser.add_argument("--approved-compose", type=Path)
     parser.add_argument("--image-digest")
     parser.add_argument("--keep-running", action="store_true")
     parser.add_argument("--docker-sudo", action="store_true",
                         help="Solo setup operatore: Docker via sudo già autorizzato; non OpenCode.")
-    parser.add_argument("--max-attempts", type=int, choices=range(1, 4),
+    parser.add_argument("--max-attempts", type=int, choices=range(1, BUDGETS["structural_attempts"] + 1),
                         help="Solo --demo --design: tentativi complessivi, default 3.")
 
     parser.add_argument(

@@ -446,6 +446,38 @@ def summarize_operator_result(path, root, binding):
     }
 
 
+def review_project(generated, evidence, checksum, *, primary=None, refs=None):
+    """Return a bound offline report. Experiments also require a design hypothesis."""
+    from .artifacts import canonical_file
+    from .demo_policy import OFFLINE_POLICY, assess_project, finding, project_resources
+    from .design_hypothesis import validate_hypothesis
+
+    candidate = generated / "compose.yaml"
+    raw = canonical_file(candidate)
+    _, binding = bind_request(candidate, generated / "deployment_request.json", digest(raw))
+    try:
+        config = yaml.load(raw, Loader=UniqueLoader)
+        findings = assess_project(config, evidence, local_port)
+        if not findings and primary is not None:
+            main = next(s for s in config["services"].values() if "ports" in s)
+            if main["image"] != primary:
+                findings.append(finding("wrong_application", "Publish only the primary image.", retryable=True))
+    except (yaml.YAMLError, ValueError, RecursionError, TypeError):
+        findings = [finding("invalid_project", "Invalid Compose document.", retryable=True)]
+    result = {**binding, "review_policy": OFFLINE_POLICY, "findings": findings,
+              "structural_review": None, "collection_sha256": checksum, "deployment": "not_executed",
+              "authorization": "requires_independent_operator_review", "execution_authorized": False}
+    if refs is not None:
+        resources = project_resources(config) if not findings else set()
+        permission = {"allow_writable_rootfs": any(b["allow_writable_rootfs"] for b in evidence.values())}
+        extra, hh, ch = validate_hypothesis(generated / "design_hypothesis.json", refs, permission,
+                                           project=resources)
+        findings.extend(extra)
+        result.update(hypothesis_sha256=hh, capabilities_catalog_sha256=ch)
+    result["structural_review"] = "findings" if findings else "no_findings_in_checked_subset"
+    return result
+
+
 def publish(root, name, result):
     if name not in ("review_result.json", "deployment_result.json"):
         raise ValueError("Invalid result name.")

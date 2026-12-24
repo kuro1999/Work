@@ -1,4 +1,5 @@
 """Static collection, offline evidence broker and reviewed non-root profile regression."""
+import argparse
 import contextlib
 import hashlib
 import io
@@ -13,10 +14,12 @@ import uuid
 
 import yaml
 
+import pipeline
+
 from environment_pipeline import compose_review as review
 from environment_pipeline import image_inspector as inspector
 from environment_pipeline import supervised_setup as setup
-from environment_pipeline.demo_policy import assess_demo
+from environment_pipeline.demo_policy import assess_demo, assess_project
 from environment_pipeline.evidence_workflow import EvidenceWorkflow
 from environment_pipeline.repair_loop import run_demo_cycle
 from environment_pipeline.operator_workflow import workflow_status
@@ -133,7 +136,9 @@ class ProfileTests(unittest.TestCase):
                        {"cap_drop": []}, {"security_opt": []}, {"command": ["arbitrary"]},
                        {"tmpfs": ["/tmp"]}, {"volumes": ["/:/host"]}):
             with self.subTest(change=change):
-                self.assertTrue(self.findings(candidate(**change)))
+                config = candidate(**change)
+                self.assertTrue(self.findings(config))
+                self.assertTrue(assess_project(config, {IMAGE: self.bundle}, review.local_port))
 
     def test_explicit_writable_approval_does_not_allow_arbitrary_mount(self):
         self.bundle["allow_writable_rootfs"] = True
@@ -278,27 +283,50 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(result["state"], "evidence_request_invalid")
         self.assertFalse((self.pipeline / "review_result.json").exists())
 
-    def test_project_approval_mismatch(self):
-        import argparse
-        import pipeline
+    def design_args(self, **overrides):
+        defaults = dict(operator_reviewed_image=[IMAGE], health_profile=None,
+                        image_evidence=self.bundle_path, additional_image_evidence=None,
+                        max_attempts=3, max_evidence_requests=2)
+        return argparse.Namespace(**{**defaults, **overrides})
+
+    def test_empty_evidence_budget_is_not_reset(self):
+        args = self.design_args(offline_project=True, max_evidence_requests=0)
+        with patch.object(pipeline, "run_designer", side_effect=lambda *a: self.req()) as designer:
+            result = pipeline.run_demo_design_flow(self.workspace, args)
+        self.assertEqual(designer.call_count, 1)
+        self.assertFalse(result["execution_authorized"])
+        summary = json.loads((self.pipeline / "technical_evidence/summary.json").read_bytes())
+        self.assertEqual(summary["max_evidence_requests"], 0)
+        self.assertEqual(summary["published"], [])
+
+    def test_changed_secondary_source_blocks_review(self):
         self.second()
-        args = argparse.Namespace(operator_reviewed_image=[IMAGE], health_profile=None,
-                                  image_evidence=self.bundle_path, additional_image_evidence=[self.path],
-                                  max_attempts=3, max_evidence_requests=2)
+        args = self.design_args(operator_reviewed_image=[IMAGE, self.other],
+                                additional_image_evidence=[self.path])
+
+        def changed(*unused):
+            self.propose()
+            self.path.write_bytes(self.path.read_bytes() + b" ")
+
+        with patch.object(pipeline, "run_designer", side_effect=changed):
+            with self.assertRaisesRegex(ValueError, "Evidenze modificate"):
+                pipeline.run_demo_design_flow(self.workspace, args)
+        self.assertFalse((self.pipeline / "review_result.json").exists())
+        self.assertTrue((self.pipeline / "technical_evidence/summary.json").exists())
+
+    def test_project_approval_mismatch(self):
+        self.second()
+        args = self.design_args(additional_image_evidence=[self.path])
         with patch.object(pipeline, "run_designer") as design, self.assertRaises(ValueError):
             pipeline.run_demo_design_flow(self.workspace, args)
         design.assert_not_called()
 
     def test_offline_one_image_two_services(self):
-        import argparse
-        import pipeline
         app = candidate()["services"]["cache"]
         dep = dict(app)
         dep.pop("ports")
         config = {"services": {"app": dict(app, depends_on=["dep"]), "dep": dep}}
-        args = argparse.Namespace(operator_reviewed_image=[IMAGE], health_profile=None,
-                                  image_evidence=self.bundle_path, additional_image_evidence=None,
-                                  offline_project=True, max_attempts=3, max_evidence_requests=2)
+        args = self.design_args(offline_project=True)
         with patch.object(pipeline, "run_designer", side_effect=lambda *a: self.propose(config)):
             result = pipeline.run_demo_design_flow(self.workspace, args)
         self.assertEqual(result["state"], "offline_review_passed")
@@ -379,7 +407,6 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(len(broker.records), 1)
 
     def test_review_topology(self):
-        from environment_pipeline.demo_policy import assess_project
         evidence = {IMAGE: self.bundle}
         web = candidate()["services"]["cache"]
         dep = dict(web)
@@ -398,8 +425,6 @@ class BrokerTests(unittest.TestCase):
         self.assertIn("privileged", codes(app, dict(dep, privileged=True)))
 
     def test_project_real_review_with_simulated_designer(self):
-        import argparse
-        import pipeline
         self.second()
         web = candidate(image=self.other, user="33:33")["services"]["cache"]
         dep = candidate()["services"]["cache"]
@@ -410,9 +435,7 @@ class BrokerTests(unittest.TestCase):
                         lambda: self.propose({"services": {"web": web, "cache": dep}}),
                         lambda: self.propose(config)])
         designer = self.scripted_designer(actions)
-        args = argparse.Namespace(operator_reviewed_image=[IMAGE, self.other], health_profile=None,
-                                  image_evidence=self.bundle_path, additional_image_evidence=[self.path],
-                                  max_attempts=3, max_evidence_requests=2)
+        args = self.design_args(operator_reviewed_image=[IMAGE, self.other], additional_image_evidence=[self.path])
         with patch.object(pipeline, "run_designer", side_effect=designer), contextlib.redirect_stdout(io.StringIO()):
             result = pipeline.run_demo_design_flow(self.workspace, args)
         self.assertEqual(result["state"], "offline_review_passed")
@@ -426,13 +449,9 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(len(json.loads((history / "summary.json").read_bytes())["published"]), 2)
 
     def test_pipeline_wires_real_offline_review_and_broker(self):
-        import argparse
-        import pipeline
         actions = iter([self.req, self.propose])
         designer = self.scripted_designer(actions)
-        args = argparse.Namespace(operator_reviewed_image=[IMAGE], health_profile=None,
-                                  image_evidence=self.bundle_path, max_attempts=3,
-                                  max_evidence_requests=2)
+        args = self.design_args()
         with patch.object(pipeline, "run_designer", side_effect=designer), contextlib.redirect_stdout(io.StringIO()):
             result = pipeline.run_demo_design_flow(self.workspace, args)
         self.assertEqual(result["state"], "compatible_awaiting_operator")

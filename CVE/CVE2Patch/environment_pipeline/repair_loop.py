@@ -12,7 +12,7 @@ import yaml
 
 from .artifacts import canonical_file, digest as sha, exists, unique_json
 from .compose_review import PIPELINE_REL, bind_request, UniqueLoader
-from .demo_policy import POLICY_ID, contract_prompt, OFFLINE_POLICY, OFFLINE_CONTRACT
+from .demo_policy import BUDGETS, POLICY_ID, REVIEW_SUCCESS, contract_prompt, OFFLINE_POLICY, OFFLINE_CONTRACT
 
 
 def write_json(path, value):
@@ -80,7 +80,7 @@ def run_demo_cycle(workspace, approved_images, max_attempts, design, review, *, 
     experiment never overwrites a previous review/iteration directory.
     """
     policy = OFFLINE_POLICY if project_offline else POLICY_ID
-    if type(max_attempts) is not int or not 1 <= max_attempts <= 3:
+    if type(max_attempts) is not int or not 1 <= max_attempts <= BUDGETS["structural_attempts"]:
         raise ValueError("Demo cycle supports one to three total attempts.")
     workspace = workspace.resolve(strict=True)
     pipeline = workspace / PIPELINE_REL
@@ -160,7 +160,7 @@ def run_demo_cycle(workspace, approved_images, max_attempts, design, review, *, 
             elif repeated_candidate:
                 terminal = "repeated_candidate"
             elif not findings:
-                terminal = "offline_review_passed" if project_offline else "compatible_awaiting_operator"
+                terminal = REVIEW_SUCCESS[policy]
             elif any(item["category"] == "forbidden" or not item["retryable"] for item in findings):
                 terminal = "operator_review_required"
             elif attempt >= max_attempts:

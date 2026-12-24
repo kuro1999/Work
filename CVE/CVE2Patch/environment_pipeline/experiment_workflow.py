@@ -28,13 +28,16 @@ from .store import (
 )
 from .evidence_workflow import collection_digest, evidence_key
 from .compose_review import PIPELINE_REL, UniqueLoader, local_port
-from .demo_policy import OFFLINE_POLICY, POLICY_ID, assess_demo, parse_image
+from .demo_policy import (
+    BUDGETS, MAX_PROJECT_SERVICES, OFFLINE_POLICY, POLICY_ID, REVIEW_SUCCESS, assess_demo, parse_image,
+)
 from .design_hypothesis import catalog
 from .artifacts import canonical_file, digest, exists, json_bytes, unique_json, write_new
 from .repair_loop import verify_review
 
-BUDGETS = {"evidence_requests": 3, "structural_attempts": 3,
-           "runtime_attempts": 3, "agent_sessions": 10}
+BUDGET_OPTIONS = {"max_attempts": "structural_attempts", "max_evidence_requests": "evidence_requests",
+                  "max_runtime_attempts": "runtime_attempts", "max_agent_sessions": "agent_sessions"}
+
 
 def create(path, args):
     root = path.absolute()
@@ -48,7 +51,7 @@ def create(path, args):
     project = bool(extra or getattr(args, "project", False))
     items = [bundle, *(validate_bundle(unique_json(r)) for r in extra)]
     images = [b["metadata"]["image"] for b in items]
-    if (images != args.operator_reviewed_image or len(set(images)) != len(images) or len(images) > 5
+    if (images != args.operator_reviewed_image or len(set(images)) != len(images) or len(images) > MAX_PROJECT_SERVICES
             or len({b["metadata"]["architecture"] for b in items}) != 1
             or any(b["approved_user"] is None or b["metadata"]["volumes"] for b in items)):
         raise ValueError("Expected distinct approved native demo images in evidence order, each with a reviewed account.")
@@ -57,9 +60,7 @@ def create(path, args):
         raise ValueError("Release must match explicitly reviewed image tag.")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+", args.product or ""):
         raise ValueError("Expected vendor:product.")
-    budgets = {"evidence_requests": args.max_evidence_requests,
-               "structural_attempts": args.max_attempts, "runtime_attempts": args.max_runtime_attempts,
-               "agent_sessions": args.max_agent_sessions}
+    budgets = {key: getattr(args, attr) for attr, key in BUDGET_OPTIONS.items()}
     if any(type(n) is not int or not 1 <= n <= BUDGETS[k] for k, n in budgets.items()):
         raise ValueError("Invalid bounded experiment budgets.")
     config = {"schema": SCHEMA, "experiment_id": str(uuid.uuid4()), "created_at_utc": utc(),
@@ -252,7 +253,7 @@ def design(store, api, *, revoke=revoke_sudo):
             args.operator_reviewed_image = store.config["images"]
             args.additional_image_evidence = [store.root / f"additional-{i}.json"
                                               for i in range(len(bundles)-1)]
-            prior_prompt += ("\nProgetto mantenuto, massimo 5 servizi. Immagine pubblica obbligatoria: "
+            prior_prompt += (f"\nProgetto mantenuto, massimo {MAX_PROJECT_SERVICES} servizi. Immagine pubblica obbligatoria: "
                              + store.config["image"] + ". Dichiara dependent_service per più servizi, "
                              "temporary_storage per tmpfs, project_volume per /data, application_configuration "
                              "per environment. Usa le chiavi pubblicate per i riferimenti agli approfondimenti.")
@@ -261,7 +262,7 @@ def design(store, api, *, revoke=revoke_sudo):
                    "prompt_suffix": prior_prompt}
         result = api.run_demo_design_flow(workspace, args, experiment=options)
         collection = _archive_design(store, workspace, target, bundles, result)
-        if result["state"] != ("offline_review_passed" if project else "compatible_awaiting_operator"):
+        if result["state"] != REVIEW_SUCCESS[OFFLINE_POLICY if project else POLICY_ID]:
             store.record("design_stopped", phase="stopped", reason=result["state"])
             return
         _record_candidate(store, workspace, target, collection, bundle, project)
@@ -476,10 +477,8 @@ def main(argv=None):
     p.add_argument("--additional-image-evidence", type=Path, action="append")
     p.add_argument("--additional-image-digest", action="append")
     p.add_argument("--operator-reviewed-image", action="append", default=[])
-    p.add_argument("--max-attempts", type=int, choices=range(1, 4))
-    p.add_argument("--max-evidence-requests", type=int, choices=range(1, 4))
-    p.add_argument("--max-runtime-attempts", type=int, choices=range(1, 4))
-    p.add_argument("--max-agent-sessions", type=int, choices=range(1, 11))
+    for attr, key in BUDGET_OPTIONS.items():
+        p.add_argument("--" + attr.replace("_", "-"), type=int, choices=range(1, BUDGETS[key] + 1))
     p.add_argument("--model-label", help="Optional operator-reported model label; not auto-verified.")
     p.add_argument("--approved-compose", type=Path)
     p.add_argument("--image-digest")
@@ -487,7 +486,8 @@ def main(argv=None):
     p.add_argument("--docker-sudo", action="store_true")
     args = p.parse_args(argv)
     create_opts = (args.product, args.release, args.image_evidence, args.operator_reviewed_image,
-                   args.max_attempts, args.max_evidence_requests, args.max_runtime_attempts, args.max_agent_sessions, args.model_label, args.project, args.additional_image_evidence)
+                   *(getattr(args, attr) for attr in BUDGET_OPTIONS),
+                   args.model_label, args.project, args.additional_image_evidence)
     runtime_opts = (args.approved_compose, args.image_digest, args.health_profile, args.docker_sudo)
     if args.additional_image_digest and not args.supervised_setup:
         p.error("Dependency digests require explicit setup approval.")
@@ -496,8 +496,7 @@ def main(argv=None):
             p.error("Invalid model label.")
         if not all(create_opts[:4]) or any(runtime_opts):
             p.error("Initial design requires product, release, exact reviewed image, evidence; no runtime approval.")
-        for attr, key in (("max_attempts", "structural_attempts"), ("max_evidence_requests", "evidence_requests"),
-                          ("max_runtime_attempts", "runtime_attempts"), ("max_agent_sessions", "agent_sessions")):
+        for attr, key in BUDGET_OPTIONS.items():
             if getattr(args, attr) is None:
                 setattr(args, attr, BUDGETS[key])
     elif any(create_opts):

@@ -8,8 +8,9 @@ import json
 from .artifacts import canonical_file, digest, exists, json_bytes, unique_json, write_new
 from .image_inspector import KINDS, validate_bundle, load_bundle
 from .compose_review import PIPELINE_REL
+from .demo_policy import BUDGETS
 
-MAX_REQUESTS = 3
+MAX_REQUESTS = BUDGETS["evidence_requests"]
 
 
 def collection_digest(manifest):
@@ -95,6 +96,13 @@ class EvidenceWorkflow:
 
     def key(self, image, kind):
         return evidence_key(image, self.images[image][1], kind, self.multi)
+
+    def verify_sources(self, paths):
+        """Check the ordered operator inputs and the released copies at each review."""
+        self.verify_archive()
+        if [load_bundle(path, self.workspace)[1] for path in paths] != [
+                checksum for _, checksum in self.images.values()]:
+            raise ValueError("Evidenze modificate durante il design.")
 
     def verify_archive(self):
         if self.history.resolve(strict=True) != self.history:

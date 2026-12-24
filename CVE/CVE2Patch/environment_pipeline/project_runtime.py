@@ -46,7 +46,7 @@ def prepare(raw, bundles, pins, profile):
             or not isinstance(profile.get("versions", []), list)
             or not all(isinstance(c, dict) for c in profile["readiness"] + profile.get("versions", []))):
         raise ValueError("Invalid project readiness profile.")
-    if (metadata[target]["image"] != primary or len(services) > 5 or
+    if (metadata[target]["image"] != primary or
             review_health_profile(profile, {"services": {target: services[target]}},
                                   demo_image=primary) != "schema_and_bindings_ok"):
         raise ValueError("Invalid target, project size or independent health bindings.")
