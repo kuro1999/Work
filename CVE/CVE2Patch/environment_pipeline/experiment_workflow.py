@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 from types import SimpleNamespace
-from typing import NamedTuple, Optional, Union
+from typing import NamedTuple
 import uuid
 
 import yaml
@@ -20,16 +20,16 @@ if __name__ == "__main__" and not __package__:
     from _script import script_package
     __package__ = script_package()
 
-from .results import BINDING, RESOURCE_LIMITS, classify, classify_project, validate_receipt
+from .results import classify
 from .image_inspector import validate_bundle
 from .store import (
-    BACKEND, PROJECT_BACKEND, SCHEMA, WORKSPACE_NAME, BudgetExceeded, Store, archive_history,
+    BACKEND, SCHEMA, WORKSPACE_NAME, BudgetExceeded, Store, archive_history,
     copy_file, durable_new, external, git_commit, read, round_dir, source_fingerprint, utc,
 )
 from .evidence_workflow import collection_digest, evidence_key
 from .compose_review import PIPELINE_REL, UniqueLoader, local_port
 from .demo_policy import (
-    BUDGETS, MAX_PROJECT_SERVICES, OFFLINE_POLICY, POLICY_ID, REVIEW_SUCCESS, assess_demo, parse_image,
+    BUDGETS, MAX_PROJECT_SERVICES, OFFLINE_POLICY, REVIEW_SUCCESS, L1_RESOURCE_LIMITS, parse_image,
 )
 from .design_hypothesis import catalog
 from .artifacts import canonical_file, digest, exists, json_bytes, unique_json, write_new
@@ -48,7 +48,6 @@ def create(path, args):
     bundle = validate_bundle(unique_json(raw))
     image = bundle["metadata"]["image"]
     extra = [external(p) for p in getattr(args, "additional_image_evidence", None) or []]
-    project = bool(extra or getattr(args, "project", False))
     items = [bundle, *(validate_bundle(unique_json(r)) for r in extra)]
     images = [b["metadata"]["image"] for b in items]
     if (images != args.operator_reviewed_image or len(set(images)) != len(images) or len(images) > MAX_PROJECT_SERVICES
@@ -64,15 +63,13 @@ def create(path, args):
     if any(type(n) is not int or not 1 <= n <= BUDGETS[k] for k, n in budgets.items()):
         raise ValueError("Invalid bounded experiment budgets.")
     config = {"schema": SCHEMA, "experiment_id": str(uuid.uuid4()), "created_at_utc": utc(),
-              "scope": "maintained_demo_only", "backend": BACKEND, "policy": POLICY_ID,
-              "product": args.product, "release": args.release, "image": image,
+              "scope": "maintained_demo_only", "backend": BACKEND, "policy": OFFLINE_POLICY,
+              "product": args.product, "release": args.release,
               "bundle_sha256": digest(raw), "catalog_sha256": catalog()[1],
               "sources": source_fingerprint(), "git_commit": git_commit(), "budgets": budgets, "agent_timeout_seconds": 600,
               "model_label_operator_reported": getattr(args, "model_label", None),
-              "resource_limits": RESOURCE_LIMITS}
-    if project:
-        config.update(additional=[digest(r) for r in extra], images=images,
-                      backend=PROJECT_BACKEND, policy=OFFLINE_POLICY)
+              "resource_limits": L1_RESOURCE_LIMITS, "images": images,
+              "additional": [digest(r) for r in extra]}
     root.mkdir(mode=0o700)
     for i, raw_extra in enumerate(extra):
         write_new(root / f"additional-{i}.json", raw_extra)
@@ -97,22 +94,6 @@ def candidate_paths(workspace):
             "design_hypothesis.json": g / "design_hypothesis.json"}
 
 
-def effective_fingerprint(raw, bundle):
-    """Single-service effective fields; ignore YAML presentation and service alias."""
-    cfg = yaml.load(raw, Loader=UniqueLoader)
-    findings, normal, selected = assess_demo(cfg, [bundle["metadata"]["image"]], local_port,
-                                              image_evidence=bundle)
-    if findings:
-        raise ValueError("Candidate is not compatible with frozen policy.")
-    service = next(iter(cfg["services"].values()))
-    ports = next(iter(normal["services"].values()))["ports"]
-    effective = {"image_id": bundle["metadata"]["image_id"], "profile": selected,
-                 "ports": sorted(ports, key=lambda x: (str(x["published"]), x["target"])),
-                 "user": service.get("user"), "read_only": service.get("read_only"),
-                 "cap_drop": service.get("cap_drop"), "security_opt": service.get("security_opt")}
-    return digest(json_bytes(effective))
-
-
 def revoke_sudo():
     # An explicit local operator authorization must not carry into OpenCode.
     # This is not a substitute for OS account isolation.
@@ -128,13 +109,10 @@ def _archive_design(store, workspace, target, bundles, result):
     for name in ("iterations", "technical_evidence"):
         archive_history(p / name, target / name)
     e = read(p / "technical_evidence/summary.json")
-    collection = store.config["bundle_sha256"]
-    refs = set(bundles[0]["evidence"])
-    if len(bundles) > 1:
-        pairs = dict(zip(store.config["images"], [collection, *store.config["additional"]]))
-        collection = collection_digest(pairs)
-        refs = {evidence_key(image, checksum, kind, True)
-                for (image, checksum), item in zip(pairs.items(), bundles) for kind in item["evidence"]}
+    pairs = dict(zip(store.config["images"], [store.config["bundle_sha256"], *store.config["additional"]]))
+    collection = collection_digest(pairs)
+    refs = {evidence_key(image, checksum, kind, len(bundles) > 1)
+            for (image, checksum), item in zip(pairs.items(), bundles) for kind in item["evidence"]}
     if e["bundle_sha256"] != collection:
         raise ValueError("Technical summary is not bound to experiment.")
     used = dict(store.state["used"])
@@ -148,11 +126,11 @@ def _archive_design(store, workspace, target, bundles, result):
     return collection
 
 
-def _record_candidate(store, workspace, target, collection, bundle, project):
+def _record_candidate(store, workspace, target, collection):
     paths = candidate_paths(workspace)
     binding, findings, _ = verify_review(paths, store.config["policy"])
     reviewed = read(paths["review_result.json"])
-    if (findings or reviewed.get("collection_sha256" if project else "image_evidence_sha256") != collection
+    if (findings or reviewed.get("collection_sha256") != collection
             or reviewed.get("capabilities_catalog_sha256") != store.config["catalog_sha256"]
             or reviewed.get("hypothesis_sha256") != digest(canonical_file(paths["design_hypothesis.json"]))):
         raise ValueError("Final review does not bind the compatible hypothesis and frozen inputs.")
@@ -160,17 +138,18 @@ def _record_candidate(store, workspace, target, collection, bundle, project):
     if hashes["compose.yaml"] != binding["candidate_sha256"] or hashes["deployment_request.json"] != binding["request_sha256"]:
         raise ValueError("Candidate/request changed while archiving.")
     candidate = canonical_file(target / "compose.yaml")
-    if project:
-        parsed = yaml.load(candidate, Loader=UniqueLoader)
-        for spec in parsed["services"].values():
-            spec.setdefault("restart", "no")
-            spec.setdefault("privileged", False)
-            spec["depends_on"] = sorted(spec.get("depends_on", []))
-            spec["ports"] = sorted((local_port(v) for v in spec.get("ports", [])),
-                                   key=lambda port: port["published"])
-        fingerprint = digest(yaml.safe_dump(parsed, sort_keys=True).encode())
-    else:
-        fingerprint = effective_fingerprint(candidate, bundle)
+    parsed = yaml.load(candidate, Loader=UniqueLoader)
+    services = parsed["services"]
+    for spec in services.values():
+        spec.setdefault("restart", "no")
+        spec.setdefault("privileged", False)
+        spec["depends_on"] = sorted(spec.get("depends_on", []))
+        spec["ports"] = sorted((local_port(v) for v in spec.get("ports", [])),
+                               key=lambda port: port["published"])
+    # A single service has no dependency references. Renaming it is not a new experiment.
+    if len(services) == 1:
+        parsed["services"] = {"app": next(iter(services.values()))}
+    fingerprint = digest(yaml.safe_dump(parsed, sort_keys=True).encode())
     store.record("candidate_reviewed", binding=binding, artifact_sha256=hashes, fingerprint=fingerprint,
                  phase="awaiting_operator_approval", reason=None)
     if fingerprint in store.state["runtime_fingerprints"]:
@@ -183,9 +162,7 @@ def design(store, api, *, revoke=revoke_sudo):
     if store.remaining("structural_attempts") <= 0 or store.remaining("agent_sessions") <= 0:
         store.record("budget_exhausted", phase="stopped", reason="design_budget_exhausted")
         return
-    project = store.config["backend"] == PROJECT_BACKEND
     bundles = store.check_inputs()
-    bundle = bundles[0]
     revoke()
     previous = store.state["last_runtime"]
     prior_candidate = None
@@ -244,28 +221,25 @@ def design(store, api, *, revoke=revoke_sudo):
         def reserve_attempt():
             store.count("structural_attempts")
 
-        args = SimpleNamespace(operator_reviewed_image=[store.config["image"]],
+        args = SimpleNamespace(operator_reviewed_image=store.config["images"],
                                image_evidence=store.root / "image-evidence.json",
+                               additional_image_evidence=[store.root / f"additional-{i}.json"
+                                                          for i in range(len(bundles) - 1)],
                                health_profile=health, max_attempts=store.remaining("structural_attempts"),
                                max_evidence_requests=store.remaining("evidence_requests"))
-        if project:
-            args.offline_project = True
-            args.operator_reviewed_image = store.config["images"]
-            args.additional_image_evidence = [store.root / f"additional-{i}.json"
-                                              for i in range(len(bundles)-1)]
-            prior_prompt += (f"\nProgetto mantenuto, massimo {MAX_PROJECT_SERVICES} servizi. Immagine pubblica obbligatoria: "
-                             + store.config["image"] + ". Dichiara dependent_service per più servizi, "
-                             "temporary_storage per tmpfs, project_volume per /data, application_configuration "
-                             "per environment. Usa le chiavi pubblicate per i riferimenti agli approfondimenti.")
+        prior_prompt += (f"\nProgetto mantenuto, massimo {MAX_PROJECT_SERVICES} servizi. Immagine pubblica obbligatoria: "
+                         + store.config["images"][0] + ". Dichiara dependent_service per più servizi, "
+                         "temporary_storage per tmpfs, project_volume per /data, application_configuration "
+                         "per environment. Usa le chiavi pubblicate per i riferimenti agli approfondimenti.")
         options = {"designer": session, "on_attempt": reserve_attempt,
                    "previous_kinds": store.state["published_evidence"], "prior_runtime": previous is not None,
                    "prompt_suffix": prior_prompt}
         result = api.run_demo_design_flow(workspace, args, experiment=options)
         collection = _archive_design(store, workspace, target, bundles, result)
-        if result["state"] != REVIEW_SUCCESS[OFFLINE_POLICY if project else POLICY_ID]:
+        if result["state"] != REVIEW_SUCCESS[OFFLINE_POLICY]:
             store.record("design_stopped", phase="stopped", reason=result["state"])
             return
-        _record_candidate(store, workspace, target, collection, bundle, project)
+        _record_candidate(store, workspace, target, collection)
     except BudgetExceeded:
         store.record("budget_exhausted", phase="stopped", reason="agent_or_structural_budget_exhausted")
     except (Exception, KeyboardInterrupt):
@@ -278,27 +252,17 @@ def design(store, api, *, revoke=revoke_sudo):
 
 class DockerDemoBackend:
     """Replaceable adapter; only this existing operator runner may deploy."""
-    def __init__(self, backend_id=BACKEND):
-        self.backend_id = backend_id
+    backend_id = BACKEND
 
-    def execute(self, api, workspace, args, *, plan=None):
-        if (plan is not None) != (self.backend_id == PROJECT_BACKEND):
-            raise ValueError("Runtime plan does not match the approved backend.")
-        if plan is not None:
-            from .project_runtime import run
-            return run(plan, args.receipt_file.parent)
-        try:
-            api.run_supervised_setup(workspace, args)
-        except subprocess.CalledProcessError:
-            # Failed application checks intentionally return nonzero. A bound
-            # finalized receipt is mandatory; caller will reject absence.
-            pass
+    def execute(self, plan, target):
+        from .project_runtime import run
+        return run(plan, target)
 
     def revoke(self):
         revoke_sudo()
 
 
-def verify_candidate(store, workspace, *, allow_runtime_result=False):
+def verify_candidate(store, workspace):
     target = round_dir(store)
     paths = candidate_paths(workspace)
     binding, findings, _ = verify_review(paths, store.config["policy"])
@@ -308,7 +272,7 @@ def verify_candidate(store, workspace, *, allow_runtime_result=False):
         expected = store.state["artifact_sha256"][name]
         if digest(canonical_file(path)) != expected or digest(canonical_file(target / name)) != expected:
             raise ValueError("Active or archived reviewed artifact changed.")
-    if not allow_runtime_result and exists(workspace / PIPELINE_REL / "deployment_result.json"):
+    if exists(workspace / PIPELINE_REL / "deployment_result.json"):
         raise ValueError("Request already has runtime evidence.")
     return target
 
@@ -332,8 +296,8 @@ class _ApprovedInputs(NamedTuple):
     target: Path
     compose: bytes
     profile: bytes
-    pins: Union[str, list[str]]
-    plan: Optional[tuple]
+    pins: list[str]
+    plan: tuple
 
 
 def _prepare_approval(store, args) -> _ApprovedInputs:
@@ -343,11 +307,7 @@ def _prepare_approval(store, args) -> _ApprovedInputs:
         raise ValueError("Runtime budget exhausted.")
     if not args.docker_sudo:
         raise ValueError("This VM backend requires explicit operator --docker-sudo; do not grant the agent Docker access.")
-    project = store.config["backend"] == PROJECT_BACKEND
-    if not project and getattr(args, "additional_image_digest", None):
-        raise ValueError("Unexpected additional digest for single-service experiment.")
     bundles = store.check_inputs()
-    bundle = bundles[0]
     workspace = Path(store.state["workspace"]).resolve(strict=True)
     target = verify_candidate(store, workspace)
     approved_raw = external(args.approved_compose, workspace)
@@ -356,30 +316,17 @@ def _prepare_approval(store, args) -> _ApprovedInputs:
     profile_raw = external(args.health_profile, workspace)
     profile_hash = digest(profile_raw)
     pins = [args.image_digest, *(getattr(args, "additional_image_digest", None) or [])]
-    approved_pins = pins if project else args.image_digest
-    repo, pin, _ = parse_image(args.image_digest, pinned=True)
-    if repo + "@" + pin not in bundle["metadata"]["repo_digests"]:
-        raise ValueError("Digest was not inspected in this experiment.")
     if store.state["health_profile_sha256"] is not None and (
-            profile_hash != store.state["health_profile_sha256"] or approved_pins != store.state["image_digest"]):
+            profile_hash != store.state["health_profile_sha256"] or pins != store.state["image_digest"]):
         raise ValueError("New runtime attempts must use the same frozen profile and image digest.")
     if store.state["fingerprint"] in store.state["runtime_fingerprints"]:
         raise ValueError("Repeated effective runtime configuration.")
     # Do not freeze malformed profiles or reserve runtime budget on invalid
-    # input. The existing runner independently validates again before Docker.
-    from .compose_review import review_health_profile
-    plan = None
-    if project:
-        from . import project_runtime
-        profile = unique_json(profile_raw)
-        plan = (*project_runtime.prepare(approved_raw, bundles, pins, profile), profile)
-    else:
-        cfg = yaml.load(approved_raw, Loader=UniqueLoader)
-        findings, normalized, _ = assess_demo(cfg, [store.config["image"]], local_port, image_evidence=bundle)
-        if findings or review_health_profile(unique_json(profile_raw), normalized,
-                                            demo_image=store.config["image"]) != "schema_and_bindings_ok":
-            raise ValueError("Independent profile or candidate does not pass readiness binding review.")
-    return _ApprovedInputs(workspace, target, approved_raw, profile_raw, approved_pins, plan)
+    # input. Every plan is regenerated from the reviewed inputs.
+    from .project_runtime import prepare
+    profile = unique_json(profile_raw)
+    plan = (*prepare(approved_raw, bundles, pins, profile), profile)
+    return _ApprovedInputs(workspace, target, approved_raw, profile_raw, pins, plan)
 
 
 def execute(store, api, args, *, backend=None):
@@ -388,9 +335,8 @@ def execute(store, api, args, *, backend=None):
     approved_raw, profile_raw = inputs.compose, inputs.profile
     approved_pins, plan = inputs.pins, inputs.plan
     profile_hash = digest(profile_raw)
-    project = plan is not None
     if backend is None:
-        backend = DockerDemoBackend(store.config["backend"])
+        backend = DockerDemoBackend()
     if backend.backend_id != store.config["backend"]:
         raise ValueError("Backend differs from experiment configuration.")
     if store.state["health_profile_sha256"] is None:
@@ -407,9 +353,8 @@ def execute(store, api, args, *, backend=None):
                 "experiment_id": store.config["experiment_id"], "round": store.state["round"],
                 "hypothesis_sha256": store.state["artifact_sha256"]["design_hypothesis.json"],
                 "catalog_sha256": store.config["catalog_sha256"]}
-    if project:
-        approval["additional_evidence_sha256"] = store.config["additional"]
-        approval["runtime_sha256"] = digest(yaml.safe_dump(plan[0], sort_keys=True).encode())
+    approval["additional_evidence_sha256"] = store.config["additional"]
+    approval["runtime_sha256"] = digest(yaml.safe_dump(plan[0], sort_keys=True).encode())
     approval_path = target / "operator_approval.json"
     write_new(approval_path, json_bytes(approval))
     approval_hash = digest(canonical_file(approval_path))
@@ -419,38 +364,28 @@ def execute(store, api, args, *, backend=None):
                  image_digest=approved_pins, runtime_fingerprints=[*store.state["runtime_fingerprints"],
                                                                         store.state["fingerprint"]])
     receipt_path = target / "receipt.json"
-    run_args = SimpleNamespace(approved_compose=approved, image_digest=args.image_digest,
-                               health_profile=store.root / "health-profile.json", receipt_file=receipt_path,
-                               image_evidence=store.root / "image-evidence.json", keep_running=False,
-                               docker_sudo=True, bounded_resources=True, experiment_approval=approval_path)
+
+    def verify_approval():
+        store.check_inputs()
+        verify_candidate(store, workspace)
+        if (digest(canonical_file(approval_path)) != approval_hash
+                or canonical_file(approved) != approved_raw
+                or canonical_file(store.root / "health-profile.json") != profile_raw):
+            raise ValueError("Operator approval or inputs changed during runtime.")
+
     try:
         try:
-            if project:
-                store.project_inputs()
-                verify_candidate(store, workspace)
-                if (digest(canonical_file(approval_path)) != approval_hash
-                        or canonical_file(approved) != approved_raw
-                        or canonical_file(run_args.health_profile) != profile_raw):
-                    raise ValueError("Changed project approval.")
-            observation = backend.execute(api, workspace, run_args, plan=plan)
-            if project:
-                observation.update(approval_sha256=approval_hash, **store.state["binding"])
-                write_new(receipt_path, json_bytes(observation))
+            verify_approval()
+            observation = backend.execute(plan, target)
+            if not isinstance(observation, dict):
+                raise ValueError("Missing runtime observation.")
+            observation.update(approval_sha256=approval_hash, **store.state["binding"])
+            write_new(receipt_path, json_bytes(observation))
         finally:
             backend.revoke()
-        store.check_inputs()
-        verify_candidate(store, workspace, allow_runtime_result=True)
-        if (digest(canonical_file(approval_path)) != approval_hash
-                or digest(canonical_file(approved)) != store.state["binding"]["candidate_sha256"]
-                or digest(canonical_file(store.root / "health-profile.json")) != profile_hash):
-            raise ValueError("Operator approval or inputs changed during runtime.")
-        if project:
-            result = classify_project(read(receipt_path), observation, approval)
-            published = result
-        else:
-            receipt, published = validate_receipt(store, workspace, receipt_path, profile_hash, args.image_digest)
-            result = classify(receipt)
-        write_new(target / "deployment_result.json", json_bytes(published))
+        verify_approval()
+        result = classify(read(receipt_path), observation, approval)
+        write_new(target / "deployment_result.json", json_bytes(result))
         _record_runtime(store, target, receipt_path, result)
     except (Exception, KeyboardInterrupt):
         # Unknown deployment state or failed revocation never triggers retry.
@@ -473,7 +408,6 @@ def main(argv=None):
     p.add_argument("--product")
     p.add_argument("--release")
     p.add_argument("--image-evidence", type=Path)
-    p.add_argument("--project", action="store_true", help="Maintained demo project with one or more services.")
     p.add_argument("--additional-image-evidence", type=Path, action="append")
     p.add_argument("--additional-image-digest", action="append")
     p.add_argument("--operator-reviewed-image", action="append", default=[])
@@ -487,7 +421,7 @@ def main(argv=None):
     args = p.parse_args(argv)
     create_opts = (args.product, args.release, args.image_evidence, args.operator_reviewed_image,
                    *(getattr(args, attr) for attr in BUDGET_OPTIONS),
-                   args.model_label, args.project, args.additional_image_evidence)
+                   args.model_label, args.additional_image_evidence)
     runtime_opts = (args.approved_compose, args.image_digest, args.health_profile, args.docker_sudo)
     if args.additional_image_digest and not args.supervised_setup:
         p.error("Dependency digests require explicit setup approval.")

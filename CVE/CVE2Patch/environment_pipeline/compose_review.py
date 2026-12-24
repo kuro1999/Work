@@ -471,7 +471,7 @@ def review_project(generated, evidence, checksum, *, primary=None, refs=None):
         resources = project_resources(config) if not findings else set()
         permission = {"allow_writable_rootfs": any(b["allow_writable_rootfs"] for b in evidence.values())}
         extra, hh, ch = validate_hypothesis(generated / "design_hypothesis.json", refs, permission,
-                                           project=resources)
+                                           resources=resources)
         findings.extend(extra)
         result.update(hypothesis_sha256=hh, capabilities_catalog_sha256=ch)
     result["structural_review"] = "findings" if findings else "no_findings_in_checked_subset"
@@ -494,8 +494,6 @@ def main(argv=None, *, emit=True):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--image-evidence", type=Path, help="Independent technical evidence bundle outside the workspace.")
-    parser.add_argument("--require-hypothesis", action="store_true", help="Validate the experiment hypothesis alongside Compose.")
-    parser.add_argument("--hypothesis-ref", action="append", default=[])
     parser.add_argument("--supervised-policy", action="store_true",
                         help="Use the strict shared maintained-demo compatibility policy.")
     parser.add_argument(
@@ -550,16 +548,6 @@ def main(argv=None, *, emit=True):
         else:
             findings, normalized = review(config, args.operator_reviewed_image,
                                           supervised=args.supervised_policy, image_evidence=image_evidence)
-        hypothesis_hash = catalog_hash = None
-        if args.require_hypothesis:
-            if image_evidence is None:
-                raise ValueError("Hypothesis review requires independent image evidence.")
-            from .design_hypothesis import validate_hypothesis
-            extra, hypothesis_hash, catalog_hash = validate_hypothesis(
-                args.candidate.absolute().parent / "design_hypothesis.json", args.hypothesis_ref, image_evidence)
-            findings.extend(extra)
-        elif args.hypothesis_ref:
-            raise ValueError("Hypothesis references require hypothesis review.")
         profile_result = "not_supplied"
         if args.health_profile:
             if args.supervised_policy and findings:
@@ -590,9 +578,6 @@ def main(argv=None, *, emit=True):
             result["review_policy"] = POLICY_ID
             if image_evidence_sha256 is not None:
                 result["image_evidence_sha256"] = image_evidence_sha256
-        if args.require_hypothesis:
-            result["hypothesis_sha256"] = hypothesis_hash
-            result["capabilities_catalog_sha256"] = catalog_hash
         if args.request:
             root, binding = bind_request(
                 args.candidate, args.request, result["candidate_sha256"]

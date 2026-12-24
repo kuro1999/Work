@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "catalog_id": "maintained_project_capabilities_v1",
+  "capabilities": {
+    "nonroot_user": "evidence_bound",
+    "loopback_tcp": "allowed",
+    "default_entrypoint": "allowed",
+    "drop_all_capabilities": "allowed",
+    "no_new_privileges": "allowed",
+    "readonly_rootfs": "allowed",
+    "writable_rootfs": "operator_approved",
+    "temporary_storage": "allowed",
+    "application_configuration": "allowed",
+    "dependent_service": "allowed",
+    "host_mount": "forbidden",
+    "docker_socket": "forbidden",
+    "privileged_container": "forbidden",
+    "arbitrary_command": "forbidden",
+    "project_volume": "allowed"
+  }
+}

@@ -70,6 +70,12 @@ def run(plan, directory, *, transport=None, health=None):
         result["checks"] = [{k: c[k] for k in ("kind", "port", "status", "probe", "observed") if k in c}
                             for c in observed.get("checks", [])]
         if observed["state"] == "ok":
+            checks = result["checks"]
+            expected = [(c["kind"], c["port"]) for c in profile["readiness"]]
+            expected.extend(("version", c["probe"]) for c in profile.get("versions", []))
+            if [(c.get("kind"), c.get("probe") if c.get("kind") == "version" else c.get("port"))
+                    for c in checks] != expected:
+                raise ValueError("Incomplete health or version observations.")
             for _ in range(profile.get("attempts", 12) - 1):
                 if not any(r["health"] == "starting" for r in result["services"].values()):
                     break
@@ -90,8 +96,9 @@ def run(plan, directory, *, transport=None, health=None):
                     break
         else:
             raise ValueError("Unknown health result.")
-    except setup.RuntimeNotRunning:
+    except setup.RuntimeNotRunning as exc:
         result["category"] = "runtime_not_running"
+        result["runtime_observation"] = exc.observation
     except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
         result["category"] = getattr(exc, "code", "verification_failed")
     finally:

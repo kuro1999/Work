@@ -73,7 +73,7 @@ def run_operator_workflow(workspace: Path, args=None, *, review=False, quiet=Fal
 
 def run_supervised_setup(workspace: Path, args):
     command = _operator_command("supervised_setup.py", workspace, args, (
-        "approved_compose", "image_digest", "health_profile", "receipt_file", "image_evidence", "experiment_approval",
+        "approved_compose", "image_digest", "health_profile", "receipt_file", "image_evidence",
     ))
     for flag in ("bounded_resources", "keep_running", "docker_sudo"):
         if getattr(args, flag, False):
@@ -81,7 +81,7 @@ def run_supervised_setup(workspace: Path, args):
     subprocess.run(command, check=True)
 
 
-def _review_demo(root, images, profile, evidence_path, refs):
+def _review_demo(root, images, profile, evidence_path):
     """Keep the original single-service review CLI and its receipt format."""
     pipeline = root / PIPELINE_REL
     command = [
@@ -96,10 +96,6 @@ def _review_demo(root, images, profile, evidence_path, refs):
         command.extend(["--health-profile", str(profile)])
     if evidence_path:
         command.extend(["--image-evidence", str(evidence_path.absolute())])
-    if refs is not None:
-        command.append("--require-hypothesis")
-        for ref in refs:
-            command.extend(["--hypothesis-ref", ref])
     subprocess.run(command, check=True)
 
 
@@ -119,8 +115,8 @@ def run_demo_design_flow(workspace: Path, args, *, experiment=None):
         raise ValueError("Profilo health indipendente richiesto fuori dalla workspace.")
 
     additional = getattr(args, "additional_image_evidence", None) or []
-    project = bool(getattr(args, "offline_project", False) or additional)
     required = experiment is not None
+    project = required or bool(getattr(args, "offline_project", False) or additional)
     if project and not required and profile:
         raise ValueError("La revisione multiservizio è solo offline.")
     source = getattr(args, "image_evidence", None)
@@ -151,7 +147,7 @@ def run_demo_design_flow(workspace: Path, args, *, experiment=None):
                                     primary=images[0] if required else None, refs=refs)
             write_new(broker.pipeline / "review_result.json", json_bytes(report))
         else:
-            _review_demo(root, images, profile, source, refs)
+            _review_demo(root, images, profile, source)
             if broker:
                 report = json.loads(canonical_file(broker.pipeline / "review_result.json"))
                 if report.get("image_evidence_sha256") != broker.bundle_sha256:
@@ -160,7 +156,7 @@ def run_demo_design_flow(workspace: Path, args, *, experiment=None):
     try:
         if broker and sorted(images) != sorted(broker.images):
             raise ValueError("Serve un'approvazione esatta per ogni immagine.")
-        suffix = hypothesis_prompt(project=project) + opts["prompt_suffix"] if required else ""
+        suffix = hypothesis_prompt() + opts["prompt_suffix"] if required else ""
         attempts = BUDGETS["structural_attempts"] if args.max_attempts is None else args.max_attempts
         return run_demo_cycle(
             workspace, images, attempts, broker or run_designer, offline_review,

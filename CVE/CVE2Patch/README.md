@@ -199,3 +199,21 @@ I branch remoti possono cambiare.
 - https://falco.org/docs/reference/daemon/cli-arguments/
 - https://falco.org/docs/concepts/event-sources/kernel/tuning/
 - https://falco.org/docs/supported-doc-versions/
+
+## Environment Pipeline · Esperimenti di demo mantenute
+
+Il controller persistente tratta un singolo servizio come un progetto con una sola voce in `services`. Per vedere le opzioni disponibili dalla directory `CVE/CVE2Patch` eseguire `python3 pipeline.py --experiment DIRECTORY --help`. La progettazione e la revisione restano offline. La revisione non autorizza il deployment.
+
+| Passaggio | Contratto |
+|---|---|
+| Progettazione | Usare `--experiment DIRECTORY --design` senza il vecchio selettore `--project`. Associare ogni immagine al suo bundle nello stesso ordine, con l'applicazione per prima. |
+| Revisione | `compose_review.py` verifica il progetto e l'ipotesi. Il catalogo versionato è `environment_pipeline/project_capabilities.json`. |
+| Approvazione | Per ogni tentativo occorrono una copia indipendente del Compose, il profilo health e i digest in ordine. Il controller verifica nuovamente gli input prima e dopo l'esecuzione. |
+| Esecuzione | `project_runtime.py` prepara il piano. `runtime_checks.ComposeRun` verifica le identità e gestisce il ciclo Compose. |
+| Esiti | Ogni round conserva `operator_approval.json`, `receipt.json`, `deployment_result.json` e `runtime_result.json` quando le rispettive fasi sono completate. Una nuova progettazione richiede una nuova approvazione prima di qualunque esecuzione. |
+
+La modalità manuale `--workspace --supervised-setup` conserva il profilo HTTPD fisso e `--keep-running`. Accetta solo una revisione manuale esplicita compatibile. Le ipotesi degli esperimenti passano dal controller. Il selettore `--offline-project` riguarda solo la revisione offline delle demo fuori dal controller.
+
+I vecchi esperimenti restano legati alle impronte della loro revisione. Per consultarli usare il checkout originale e il relativo catalogo. Per la nuova versione scegliere directory nuove. Non modificare i registri esistenti per migrare i dati.
+
+Eseguire `python3 -B -m unittest discover -s tests` per la suite simulata. Prima del benchmark verificare sulla VM le due topologie con Docker e OpenCode reali.

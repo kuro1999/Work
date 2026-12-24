@@ -115,20 +115,11 @@ def require_compatible_cycle(workspace, status):
             raise ValueError("Archived iteration evidence changed.")
     if sha(small_regular(active_review)) != hashes.get("review_result.json"):
         raise ValueError("Published review changed after the final iteration.")
-    result = read(active_review)
-    if "hypothesis_sha256" in result:
-        from .design_hypothesis import catalog
-        h = result["hypothesis_sha256"]
-        if (not isinstance(h, str) or hashes.get("design_hypothesis.json") != h
-                or sha(canonical_file(last / "design_hypothesis.json")) != h
-                or sha(canonical_file(workspace / PIPELINE_REL / "generated/design_hypothesis.json")) != h
-                or result.get("capabilities_catalog_sha256") != catalog()[1]):
-            raise ValueError("Reviewed hypothesis or capabilities catalog changed.")
 
 
 def run_setup(workspace, approved_compose, digest_image, health_profile, receipt_file,
               *, keep_running=False, docker_sudo=False, call_factory=None, health_runner=None,
-              probe_catalog=None, image_evidence_path=None, bounded_resources=False, experiment_approval_path=None):
+              probe_catalog=None, image_evidence_path=None, bounded_resources=False):
     """Run only after an operator explicitly invokes this operation.
 
     approved_compose must be an independently reviewed, external copy of the
@@ -168,27 +159,8 @@ def run_setup(workspace, approved_compose, digest_image, health_profile, receipt
     destination = external_destination(receipt_file, root)
     if sha(approved) != status["candidate_sha256"]:
         raise ValueError("Operator-approved bytes differ from the reviewed candidate.")
-    experiment_approval_hash = None
-    if "hypothesis_sha256" in review:
-        if experiment_approval_path is None or not bounded_resources or keep_running:
-            raise ValueError("Experiment candidate requires separate bounded experiment approval.")
-        _, approval_raw = external_file(experiment_approval_path, root)
-        approval = unique_json(approval_raw)
-        if (not isinstance(approval, dict) or type(approval.get("schema_version")) is not int
-                or approval["schema_version"] != 1
-                or approval.get("approval") != "explicit_operator_invocation"
-                or any(approval.get(k) != status[k] for k in ("request_id", "request_sha256", "candidate_sha256"))
-                or approval.get("hypothesis_sha256") != review["hypothesis_sha256"]
-                or approval.get("catalog_sha256") != review["capabilities_catalog_sha256"]
-                or approval.get("bundle_sha256") != evidence_hash
-                or approval.get("image_digest") != digest_image
-                or approval.get("profile_sha256") != sha(profile_raw)
-                or not isinstance(approval.get("experiment_id"), str)
-                or type(approval.get("round")) is not int or approval["round"] not in range(1, 4)):
-            raise ValueError("Experiment approval does not bind the reviewed candidate and independent inputs.")
-        experiment_approval_hash = sha(approval_raw)
-    elif experiment_approval_path is not None:
-        raise ValueError("Experiment approval requires an experiment-reviewed hypothesis.")
+    if "hypothesis_sha256" in review or review.get("review_policy") != POLICY_ID:
+        raise ValueError("Experiment candidates require the experiment controller.")
     profile = unique_json(profile_raw)
     service, image, runtime = prepare_config(approved, digest_image, profile, image_evidence=image_evidence)
     if bounded_resources:
@@ -238,8 +210,6 @@ def run_setup(workspace, approved_compose, digest_image, health_profile, receipt
     metadata = receipt["supervised_setup"]
     if bounded_resources:
         metadata["resource_limits"] = dict(BOUNDED_RESOURCES)
-    if experiment_approval_hash is not None:
-        metadata["experiment_approval_sha256"] = experiment_approval_hash
     if evidence_hash is not None:
         metadata["image_evidence_sha256"] = evidence_hash
     # An interrupted process leaves a pending receipt rather than silently
@@ -256,8 +226,6 @@ def run_setup(workspace, approved_compose, digest_image, health_profile, receipt
         if workflow_status(root) != status:
             raise ValueError("Request changed after preflight.")
         require_compatible_cycle(root, status)
-        if experiment_approval_hash is not None and sha(external_file(experiment_approval_path, root)[1]) != experiment_approval_hash:
-            raise ValueError("Experiment approval changed after reservation.")
         evidence = image_evidence["metadata"] if image_evidence is not None else None
         run.preflight(call, {service: evidence}, metadata, legacy_tag=image if image_evidence is None else None)
         health = run.check(service, profile, probe_binding, health_runner,
@@ -349,15 +317,13 @@ def main(argv=None):
     parser.add_argument("--receipt-file", type=Path, required=True)
     parser.add_argument("--keep-running", action="store_true")
     parser.add_argument("--bounded-resources", action="store_true", help="Operator L1 test resource ceiling, no agent-defined limits.")
-    parser.add_argument("--experiment-approval", type=Path, help="Independent approval bound to an experiment hypothesis.")
     parser.add_argument("--docker-sudo", action="store_true",
                         help="Operator-only: use existing sudo authorization for fixed Docker CLI calls.")
     args = parser.parse_args(argv)
     try:
         receipt = run_setup(args.workspace, args.approved_compose, args.image_digest,
                             args.health_profile, args.receipt_file, keep_running=args.keep_running, docker_sudo=args.docker_sudo,
-                            image_evidence_path=args.image_evidence, bounded_resources=args.bounded_resources,
-                            experiment_approval_path=args.experiment_approval)
+                            image_evidence_path=args.image_evidence, bounded_resources=args.bounded_resources)
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
         parser.exit(1, f"ERRORE setup supervisionato: {exc}\n")
     print(json.dumps(receipt, indent=2), flush=True)

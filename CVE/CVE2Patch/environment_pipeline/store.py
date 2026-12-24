@@ -10,11 +10,11 @@ import tempfile
 
 from .artifacts import canonical_file, digest, exists, json_bytes, unique_json, write_new
 from .design_hypothesis import catalog
+from .demo_policy import OFFLINE_POLICY
 from .image_inspector import validate_bundle
 
 SCHEMA = "supervised_demo_experiment_v1"
-BACKEND = "docker_maintained_single_service_v1"
-PROJECT_BACKEND = "docker_maintained_project_v1"
+BACKEND = "docker_maintained_project_v1"
 WORKSPACE_NAME = re.compile(r"CVE2Patch-agent-test\.[A-Za-z0-9]+\Z")
 
 
@@ -103,8 +103,9 @@ class Store:
             self.config_raw = canonical_file(self.root / "experiment.json")
             self.config = unique_json(self.config_raw)
             self.config_hash = digest(self.config_raw)
-            if self.config.get("schema") != SCHEMA or self.config.get("backend") not in (BACKEND, PROJECT_BACKEND):
-                raise ValueError("Unknown experiment schema/backend.")
+            if (self.config.get("schema") != SCHEMA or self.config.get("backend") != BACKEND
+                    or self.config.get("policy") != OFFLINE_POLICY):
+                raise ValueError("Incompatible experiment. Use its original checkout or start a new directory.")
             self.events = self.root / "events"
             if self.events.resolve(strict=True) != self.events:
                 raise ValueError("Noncanonical event directory.")
@@ -151,22 +152,14 @@ class Store:
         durable_new(self.events / f"{self.seq + 1:04d}.json", raw)
         self.state, self.seq, self.head = state, self.seq + 1, digest(raw)
 
-    def verify_inputs(self):
+    def check_inputs(self):
         if canonical_file(self.root / "experiment.json") != self.config_raw:
             raise ValueError("Experiment config changed.")
         raw = canonical_file(self.root / "image-evidence.json")
         if (digest(raw) != self.config["bundle_sha256"] or catalog()[1] != self.config["catalog_sha256"]
                 or source_fingerprint() != self.config["sources"]):
             raise ValueError("Frozen experiment inputs or implementation changed; use a new experiment.")
-        return validate_bundle(unique_json(raw))
-
-    def check_inputs(self):
-        if self.config["backend"] == PROJECT_BACKEND:
-            return self.project_inputs()
-        return [self.verify_inputs()]
-
-    def project_inputs(self):
-        bundles = [self.verify_inputs()]
+        bundles = [validate_bundle(unique_json(raw))]
         for i, checksum in enumerate(self.config["additional"]):
             raw = canonical_file(self.root / f"additional-{i}.json")
             if digest(raw) != checksum:

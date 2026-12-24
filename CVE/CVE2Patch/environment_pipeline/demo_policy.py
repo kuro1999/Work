@@ -258,7 +258,6 @@ def contract_prompt(approved_images, *, image_evidence=None):
 
 PROJECT_FIELDS = {"tmpfs": "temporary_storage", "environment": "application_configuration",
                   "volumes": "project_volume"}
-PROJECT_CAPABILITIES = dict.fromkeys(("dependent_service", *PROJECT_FIELDS.values()), "allowed")
 PROJECT_TMPFS = ["/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777"]
 PROJECT_ENV = {"TZ": {"UTC", "Etc/UTC"}, "LANG": {"C", "C.UTF-8"}}
 OFFLINE_CONTRACT = (

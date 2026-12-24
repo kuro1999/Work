@@ -1,29 +1,30 @@
 """Versioned design hypothesis: declarations, never execution authorizations."""
 import json
+import re
 from pathlib import Path
 
 from .artifacts import digest, small_regular, unique_json
-from .demo_policy import finding, PROJECT_CAPABILITIES
+from .demo_policy import finding, PROJECT_FIELDS
 
-CATALOG = Path(__file__).with_name("capabilities_catalog.json")
+CATALOG = Path(__file__).with_name("project_capabilities.json")
 FIELDS = {"schema_version", "state", "evidence_refs", "assumptions",
           "runtime_uncertainties", "expected_readiness", "required_resources", "runtime_validation"}
 REFS = {"image_metadata", "inspect_users", "inspect_entrypoint", "prior_runtime"}
 
 
-def catalog(*, project=False):
+def catalog():
     raw = small_regular(CATALOG)
     data = unique_json(raw)
     if (not isinstance(data, dict) or set(data) != {"schema_version", "catalog_id", "capabilities"}
             or type(data["schema_version"]) is not int or data["schema_version"] != 1
-            or data["catalog_id"] != "maintained_demo_capabilities_v1"
+            or data["catalog_id"] != "maintained_project_capabilities_v1"
             or not isinstance(data["capabilities"], dict)
-            or any(v not in ("evidence_bound", "allowed", "operator_approved", "legacy_exact",
+            or any(v not in ("evidence_bound", "allowed", "operator_approved",
                               "not_supported", "forbidden") for v in data["capabilities"].values())):
         raise ValueError("Invalid trusted capabilities catalog.")
-    # The raw catalog and the code defining project overrides are frozen separately.
-    if project:
-        data["capabilities"].update(PROJECT_CAPABILITIES)
+    if any(data["capabilities"].get(key) != "allowed"
+           for key in ("dependent_service", *PROJECT_FIELDS.values())):
+        raise ValueError("Project catalog differs from the service policy.")
     return data, digest(raw)
 
 
@@ -33,16 +34,12 @@ def string_list(value):
                     and all(c.isprintable() or c in "\n\t" for c in v) for v in value))
 
 
-def validate_hypothesis(path, refs, bundle, *, project=None):
-    """Return bounded findings and the hash of the exact reviewed declaration."""
-    if project is not None:
-        import re
-        allowed_refs = {r for r in refs if re.fullmatch(r"[a-f0-9]{64}_inspect_(users|entrypoint)", r)}
-    else:
-        allowed_refs = set()
+def validate_hypothesis(path, refs, bundle, *, resources):
+    """Check the project declaration against the frozen evidence and service configuration."""
+    allowed_refs = {r for r in refs if re.fullmatch(r"[a-f0-9]{64}_inspect_(users|entrypoint)", r)}
     if not set(refs) <= REFS | allowed_refs or "image_metadata" not in refs:
         raise ValueError("Invalid trusted evidence context.")
-    data_catalog, catalog_hash = catalog(project=project is not None)
+    data_catalog, catalog_hash = catalog()
     try:
         if path.resolve(strict=True) != path:
             raise ValueError("Noncanonical hypothesis.")
@@ -64,9 +61,8 @@ def validate_hypothesis(path, refs, bundle, *, project=None):
             or len(set(d["evidence_refs"])) != len(d["evidence_refs"])):
         findings.append(finding("hypothesis_evidence", "Reference only the evidence actually published by the orchestrator.", retryable=True))
     capabilities = data_catalog["capabilities"]
-    if project is not None:
-        if not project <= set(d["required_resources"]):
-            findings.append(finding("hypothesis_resources", "Declare all project resources.", retryable=True))
+    if not resources <= set(d["required_resources"]):
+        findings.append(finding("hypothesis_resources", "Declare all project resources.", retryable=True))
     for resource in sorted(set(d["required_resources"])):
         category = capabilities.get(resource)
         if category == "forbidden":
@@ -75,15 +71,11 @@ def validate_hypothesis(path, refs, bundle, *, project=None):
             findings.append(finding("hypothesis_resource_not_supported", "A declared resource requires independent catalog/policy extension."))
         elif category == "operator_approved" and (resource != "writable_rootfs" or not bundle["allow_writable_rootfs"]):
             findings.append(finding("hypothesis_resource_not_approved", "A declared conditional resource lacks independent approval."))
-        elif category == "legacy_exact":
-            # Never grant a new generic capability from this catalog. Legacy
-            # profile remains independently enforced by the existing policy.
-            pass
     return findings, h, catalog_hash
 
 
-def hypothesis_prompt(*, project=False):
-    capabilities, _ = catalog(project=project)
+def hypothesis_prompt():
+    capabilities, _ = catalog()
     example = {"schema_version": 1, "state": "candidate_ready", "evidence_refs": ["image_metadata"],
                "assumptions": [], "runtime_uncertainties": [], "expected_readiness": [],
                "required_resources": [], "runtime_validation": "not_executed"}

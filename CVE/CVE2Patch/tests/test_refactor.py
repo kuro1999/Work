@@ -67,12 +67,12 @@ class PackageTests(unittest.TestCase):
                             evidence_key("db", "x", "inspect_users", True))
 
     def test_project_catalog_isolated(self):
-        old, checksum = catalog()
-        project, other = catalog(project=True)
-        self.assertEqual(checksum, other)
-        self.assertEqual(old["capabilities"]["dependent_service"], "not_supported")
-        self.assertEqual(project["capabilities"]["dependent_service"], "allowed")
-        self.assertEqual(catalog()[0], old)
+        project, checksum = catalog()
+        self.assertNotIn("fixed_httpd_profile", project["capabilities"])
+        self.assertEqual(project["capabilities"].pop("dependent_service"), "allowed")
+        fresh, other = catalog()
+        self.assertEqual(other, checksum)
+        self.assertIn("dependent_service", fresh["capabilities"])
 
 
 class CompatibilityTests(unittest.TestCase):

@@ -119,7 +119,7 @@ class SetupTests(unittest.TestCase):
         }))
         _, binding = bind_request(self.candidate, req, digest)
         (self.pipeline / "review_result.json").write_text(json.dumps({
-            **binding, "structural_review": structural,
+            **binding, "review_policy": setup.POLICY_ID, "structural_review": structural,
             "health_profile": "schema_and_bindings_ok", "findings": [],
         }))
 
@@ -152,6 +152,15 @@ class SetupTests(unittest.TestCase):
         self.assertNotIn("operator_run_directory", published)
         self.assertNotIn("operator_cleanup_command", published)
         self.assertEqual(workflow_status(self.workspace)["setup"], "supervised_operator_reported")
+
+    def test_missing_manual_review_policy_stops_before_transport(self):
+        path = self.pipeline / "review_result.json"
+        report = json.loads(path.read_bytes())
+        report.pop("review_policy")
+        path.write_text(json.dumps(report))
+        with self.assertRaises(ValueError):
+            self.run_setup()
+        self.assertFalse(self.docker.calls)
 
     def test_keep_running(self):
         report = self.run_setup(keep_running=True)
