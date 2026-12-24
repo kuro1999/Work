@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 import yaml
 
 from .compose_review import PIPELINE_REL, bind_request, small_regular, unique_json, UniqueLoader
-from .demo_policy import POLICY_ID, contract_prompt
+from .demo_policy import POLICY_ID, contract_prompt, OFFLINE_POLICY, OFFLINE_CONTRACT
 
 
 def canonical_file(path):
@@ -64,11 +64,11 @@ def retire(path, digest):
     path.unlink()
 
 
-def verify_review(paths):
+def verify_review(paths, policy=POLICY_ID):
     raw = canonical_file(paths["compose.yaml"])
     _, binding = bind_request(paths["compose.yaml"], paths["deployment_request.json"], sha(raw))
     result = unique_json(canonical_file(paths["review_result.json"]))
-    if (not isinstance(result, dict) or result.get("review_policy") != POLICY_ID
+    if (not isinstance(result, dict) or result.get("review_policy") != policy
             or any(result.get(key) != value for key, value in binding.items())
             or result.get("deployment") != "not_executed"
             or result.get("authorization") != "requires_independent_operator_review"):
@@ -88,12 +88,13 @@ def verify_review(paths):
 
 
 def run_demo_cycle(workspace, approved_images, max_attempts, design, review, *, image_evidence=None,
-                   require_hypothesis=False, on_attempt=None, prompt_suffix=""):
+                   require_hypothesis=False, on_attempt=None, prompt_suffix="", project_offline=False):
     """Run a new, explicit demo experiment; safe stop on interruption.
 
     Callbacks run the existing agent and offline reviewer. Starting a new
     experiment never overwrites a previous review/iteration directory.
     """
+    policy = OFFLINE_POLICY if project_offline else POLICY_ID
     if type(max_attempts) is not int or not 1 <= max_attempts <= 3:
         raise ValueError("Demo cycle supports one to three total attempts.")
     workspace = workspace.resolve(strict=True)
@@ -119,14 +120,14 @@ def run_demo_cycle(workspace, approved_images, max_attempts, design, review, *, 
         raise ValueError("Demo cycle requires a fresh workspace; existing experimental evidence is preserved.")
     history.mkdir(mode=0o700, exist_ok=False)
     write_json(history / "experiment.json", {
-        "review_policy": POLICY_ID, "max_attempts": max_attempts,
+        "review_policy": policy, "max_attempts": max_attempts,
         "started_at_utc": datetime.now(timezone.utc).isoformat(),
         "scope": "maintained_demo_offline_design", "execution_authorized": False,
         "operator_reviewed_images": list(approved_images),
     })
     base_prompt = (
         "Leggi la scheda applicativa e procedi secondo le istruzioni dell'Environment Designer. "
-        + contract_prompt(approved_images, image_evidence=image_evidence)
+        + (OFFLINE_CONTRACT if project_offline else contract_prompt(approved_images, image_evidence=image_evidence))
         + prompt_suffix
     )
     prompt = base_prompt
@@ -152,7 +153,7 @@ def run_demo_cycle(workspace, approved_images, max_attempts, design, review, *, 
                 raise ValueError("Unexpected result appeared during design.")
             canonical_file(paths["README.md"])
             review(workspace)
-            binding, findings, semantic = verify_review(paths)
+            binding, findings, semantic = verify_review(paths, policy)
             hashes = snapshot(paths, target)
             if hashes.get("compose.yaml") != binding["candidate_sha256"] or hashes.get("deployment_request.json") != binding["request_sha256"]:
                 raise ValueError("Artifacts changed during archival.")
@@ -174,7 +175,7 @@ def run_demo_cycle(workspace, approved_images, max_attempts, design, review, *, 
             elif repeated_candidate:
                 terminal = "repeated_candidate"
             elif not findings:
-                terminal = "compatible_awaiting_operator"
+                terminal = "offline_review_passed" if project_offline else "compatible_awaiting_operator"
             elif any(item["category"] == "forbidden" or not item["retryable"] for item in findings):
                 terminal = "operator_review_required"
             elif attempt >= max_attempts:
@@ -193,7 +194,7 @@ def run_demo_cycle(workspace, approved_images, max_attempts, design, review, *, 
             # request and review after their exact historical copies exist.
             retire(paths["review_result.json"], hashes["review_result.json"])
             retire(paths["deployment_request.json"], hashes["deployment_request.json"])
-            feedback = [{"code": f["code"], "reason": f["reason"]} for f in findings]
+            feedback = [{"code": f["code"], "reason": f["reason"], "location": f.get("location", "compose")} for f in findings]
             prompt = (base_prompt + "\nCorrezione offline, tentativo "
                       + str(attempt + 1) + "/" + str(max_attempts)
                       + ". Il candidato precedente è nella directory generated. "
@@ -216,7 +217,7 @@ def run_demo_cycle(workspace, approved_images, max_attempts, design, review, *, 
                        "execution_authorized": False})
             raise
     summary = {"workspace": str(workspace), "attempts": attempt, "state": terminal,
-               "review_policy": POLICY_ID, "execution_authorized": False}
+               "review_policy": policy, "execution_authorized": False}
     write_json(history / "summary.json", summary)
     print(json.dumps(summary, indent=2, ensure_ascii=False), flush=True)
     return summary

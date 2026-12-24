@@ -5,7 +5,7 @@ bundle is loaded once and never published in full. An evidence request and a
 deployment request are mutually exclusive in an agent invocation.
 """
 import json
-from .image_inspector import KINDS, digest, json_bytes, write_new, validate_bundle
+from .image_inspector import KINDS, digest, json_bytes, write_new, validate_bundle, load_bundle
 from .repair_loop import canonical_file, exists
 from .compose_review import PIPELINE_REL, unique_json
 
@@ -13,13 +13,35 @@ MAX_REQUESTS = 3
 
 
 class EvidenceWorkflow:
-    def __init__(self, workspace, bundle, bundle_sha256, design, *, maximum=MAX_REQUESTS, previous_kinds=()):
+    @classmethod
+    def from_paths(cls, workspace, paths, design, *, maximum=MAX_REQUESTS, previous_kinds=()):
+        """Load a frozen collection of operator files outside the agent workspace."""
+        entries = [load_bundle(path, workspace) for path in paths]
+        if not entries:
+            raise ValueError("Missing operator evidence.")
+        return cls(workspace, *entries[0], design, maximum=maximum,
+                   previous_kinds=previous_kinds, additional=entries[1:])
+
+    def __init__(self, workspace, bundle, bundle_sha256, design, *, maximum=MAX_REQUESTS, previous_kinds=(), additional=()):
         if type(maximum) is not int or not 0 <= maximum <= MAX_REQUESTS:
             raise ValueError("Evidence workflow supports zero to three requests.")
         self.maximum = maximum
         self.workspace = workspace.resolve(strict=True)
-        self.bundle = validate_bundle(bundle)
-        self.bundle_sha256 = bundle_sha256
+        self.bundle = bundle
+        self.images = {}
+        platforms = set()
+        for item, checksum in [(bundle, bundle_sha256), *additional]:
+            meta = validate_bundle(item)["metadata"]
+            image = meta["image"]
+            platforms.add((meta["os"], meta["architecture"]))
+            if image in self.images:
+                raise ValueError("Duplicate or conflicting reviewed image.")
+            self.images[image] = (item, checksum)
+        if len(platforms) != 1:
+            raise ValueError("Incompatible evidence platforms.")
+        self.multi = len(self.images) > 1
+        manifest = {name: pair[1] for name, pair in sorted(self.images.items())}
+        self.bundle_sha256 = digest(json_bytes(manifest)) if self.multi else bundle_sha256
         self.design = design
         self.pipeline = self.workspace / PIPELINE_REL
         self.generated = self.pipeline / "generated"
@@ -29,26 +51,39 @@ class EvidenceWorkflow:
         if self.pipeline.resolve(strict=True) != self.pipeline:
             raise ValueError("Noncanonical pipeline directory.")
         self.history.mkdir(mode=0o700, exist_ok=False)
-        self.base = {
-            "metadata": bundle["metadata"],
-            "bundle_sha256": bundle_sha256,
-            "approved_user": bundle["approved_user"],
-            "allow_writable_rootfs": bundle["allow_writable_rootfs"],
-            "preauthorized_request_types": bundle["allowed"],
-            "max_evidence_requests": maximum,
-            "deployment": "not_executed",
-        }
-        if not set(previous_kinds) <= set(bundle["evidence"]):
+        def public(item, checksum):
+            return {"metadata": item["metadata"], "bundle_sha256": checksum,
+                    "approved_user": item["approved_user"],
+                    "allow_writable_rootfs": item["allow_writable_rootfs"],
+                    "preauthorized_request_types": item["allowed"]}
+
+        self.base = ({"images": [public(*self.images[k]) for k in sorted(self.images)],
+                      "collection_sha256": self.bundle_sha256}
+                     if self.multi else public(bundle, bundle_sha256))
+        self.base.update(max_evidence_requests=maximum, deployment="not_executed")
+        available = {self.key(name, kind): (name, kind, item, checksum)
+                     for name, (item, checksum) in self.images.items() for kind in item["evidence"]}
+        if not set(previous_kinds) <= available.keys():
             raise ValueError("Previously released evidence not present in the frozen bundle.")
-        self.records = {kind: {"bundle_sha256": bundle_sha256, "request_type": kind,
-                              "state": "published_in_previous_round", "data": bundle["evidence"][kind],
-                              "deployment": "not_executed"} for kind in sorted(set(previous_kinds))}
+        self.records = {}
+        for key in sorted(set(previous_kinds)):
+            name, kind, item, checksum = available[key]
+            self.records[key] = {"bundle_sha256": checksum, "request_type": kind,
+                                 "state": "published_in_previous_round",
+                                 "data": item["evidence"][kind], "deployment": "not_executed"}
+            if self.multi:
+                self.records[key]["image"] = name
         self.archived = {}
         self.seen = set(previous_kinds)
         self.requests = 0
         self.save(self.history / "image_metadata.json", self.base)
         for kind, record in self.records.items():
             self.save(self.history / ("previous_" + kind + ".json"), record)
+
+    def key(self, image, kind):
+        if not self.multi:
+            return kind
+        return digest(json_bytes([image, self.images[image][1]])) + "_" + kind
 
     def verify_archive(self):
         if self.history.resolve(strict=True) != self.history:
@@ -73,10 +108,10 @@ class EvidenceWorkflow:
               "CVE/CVE2Patch/environment_pipeline/generated/evidence_request.json "
               "con le chiavi request_type, image, reason. request_type deve essere "
             + json.dumps(list(KINDS))
-            + ", image deve essere esattamente quella dei metadati, reason breve. "
+            + ", image deve essere esattamente una delle immagini nei metadati, reason breve. "
               "Non aggiungere path, comandi o altri campi; non inviare la richiesta di deployment "
               "nella stessa sessione. Termina la sessione per ricevere l'esito. "
-              "Rispetta max_evidence_requests e usa ciascun tipo una sola volta. "
+              "Rispetta max_evidence_requests e usa ciascun tipo una sola volta per immagine. "
               "Se le evidenze non bastano, segnala il limite; nessun Docker o shell. "
               "I dati mancanti non sono fatti né permessi. Per un entrypoint relativo, il file "
               "letto in una directory standard è un candidato, non una prova della risoluzione PATH. "
@@ -106,34 +141,40 @@ class EvidenceWorkflow:
             write_new(copy, raw)
             self.archived[copy] = digest(raw)
             reason = None
-            kind = None
+            kind = key = None
+            checksum = self.bundle_sha256
             try:
                 request = unique_json(raw)
                 if (not isinstance(request, dict) or set(request) != {"request_type", "image", "reason"}
                         or not isinstance(request["request_type"], str) or request["request_type"] not in KINDS
-                        or request["image"] != self.base["metadata"]["image"]
+                        or not isinstance(request["image"], str) or request["image"] not in self.images
                         or not isinstance(request["reason"], str) or not 1 <= len(request["reason"]) <= 500
                         or exists(deploy_path)):
                     raise ValueError("Invalid request or simultaneous deployment request.")
                 kind = request["request_type"]
+                image = request["image"]
+                item, checksum = self.images[image]
+                key = self.key(image, kind)
                 if self.requests > self.maximum:
                     reason = "evidence_limit"
-                elif kind in self.seen:
+                elif key in self.seen:
                     reason = "evidence_request_repeated"
-                elif kind not in self.bundle["allowed"] or kind not in self.bundle["evidence"]:
+                elif kind not in item["allowed"] or kind not in item["evidence"]:
                     reason = "operator_evidence_required"
             except (ValueError, TypeError, RecursionError):
                 reason = "evidence_request_invalid"
-            if kind is not None:
-                self.seen.add(kind)
+            if key is not None:
+                self.seen.add(key)
             result = {
-                "bundle_sha256": self.bundle_sha256, "request_sha256": digest(raw),
+                "bundle_sha256": checksum, "request_sha256": digest(raw),
                 "request_type": kind, "state": reason or "published",
                 "deployment": "not_executed",
             }
+            if self.multi and key is not None:
+                result["image"] = image
             if reason is None:
-                result["data"] = self.bundle["evidence"][kind]
-                self.records[kind] = result
+                result["data"] = item["evidence"][kind]
+                self.records[key] = result
             self.save(directory / "evidence_result.json", result)
             if canonical_file(request_path) != raw:
                 raise ValueError("Evidence request changed after archival.")

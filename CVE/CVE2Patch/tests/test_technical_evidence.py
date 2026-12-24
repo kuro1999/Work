@@ -337,6 +337,155 @@ class BrokerTests(unittest.TestCase):
         self.assertEqual(result["state"], "evidence_request_invalid")
         self.assertFalse((self.pipeline / "review_result.json").exists())
 
+    def test_project_approval_mismatch(self):
+        import argparse
+        import pipeline
+        self.second()
+        args = argparse.Namespace(operator_reviewed_image=[IMAGE], health_profile=None,
+                                  image_evidence=self.bundle_path, additional_image_evidence=[self.path],
+                                  max_attempts=3, max_evidence_requests=2)
+        with patch.object(pipeline, "run_designer") as design, self.assertRaises(ValueError):
+            pipeline.run_demo_design_flow(self.workspace, args)
+        design.assert_not_called()
+
+    def test_offline_one_image_two_services(self):
+        import argparse
+        import pipeline
+        app = candidate()["services"]["cache"]
+        dep = dict(app)
+        dep.pop("ports")
+        config = {"services": {"app": dict(app, depends_on=["dep"]), "dep": dep}}
+        args = argparse.Namespace(operator_reviewed_image=[IMAGE], health_profile=None,
+                                  image_evidence=self.bundle_path, additional_image_evidence=None,
+                                  offline_project=True, max_attempts=3, max_evidence_requests=2)
+        with patch.object(pipeline, "run_designer", side_effect=lambda *a: self.propose(config)):
+            result = pipeline.run_demo_design_flow(self.workspace, args)
+        self.assertEqual(result["state"], "offline_review_passed")
+        self.assertFalse(result["execution_authorized"])
+
+    def test_account_filter(self):
+        rows = "root:x:0:1::/:/bin/sh\napp:x:241:0::/:/bin/sh\nother:x:33:4::/:/bin/sh"
+        self.assertEqual(inspector.account_records(rows, "root:x:0:\ng:x:1:"),
+                         [{"name": "app", "user": "241:0"}])
+        self.assertEqual(inspector.account_records(rows, "g:x:1:"), [])
+
+    def test_group_requires_matching_explicit_approval(self):
+        class GroupImage(FakeInspector):
+            def __call__(self, *args):
+                if args[0] == "cp" and args[1].endswith(":/etc/passwd"):
+                    return archive("passwd", b"app:x:241:0::/:/bin/sh\n")
+                return super().__call__(*args)
+
+        args = (IMAGE, ["inspect_users"], "app", False, GroupImage())
+        with self.assertRaises(ValueError):
+            inspector.collect(*args)
+        data = inspector.collect(*args, allow_root_group=True)
+        self.assertEqual(data["approved_user"], "241:0")
+        for value in (False, 1, None):
+            with self.assertRaises(ValueError):
+                inspector.validate_bundle(dict(data, allow_root_group=value))
+        del data["allow_root_group"]
+        with self.assertRaises(ValueError):
+            inspector.validate_bundle(data)
+        data["schema"] = inspector.SCHEMA
+        with self.assertRaises(ValueError):
+            inspector.validate_bundle(data)
+        with self.assertRaises(ValueError):
+            inspector.collect(IMAGE, inspector.KINDS, "redis", False, FakeInspector(), allow_root_group=True)
+
+    def test_root_script_read(self):
+        class RootImage(FakeInspector):
+            def __call__(self, *args):
+                if args[0] == "cp" and args[1].endswith(":/start.sh"):
+                    return archive("start.sh", ENTRY.encode())
+                return super().__call__(*args)
+        docker = RootImage()
+        docker.record["Config"]["Entrypoint"] = ["/start.sh"]
+        data = inspector.collect(IMAGE, ["inspect_entrypoint"], None, False, docker)
+        self.assertEqual(data["evidence"]["inspect_entrypoint"]["path"], "/start.sh")
+        for path in ("/../secrets", "//start", "/etc/passwd", "/a/b", "/.", "/"):
+            self.assertEqual(inspector.entrypoint_paths({"entrypoint": [path]}), [])
+
+    def second(self):
+        b = bundle()
+        b["metadata"].update(image="docker.io/library/httpd:example",
+                             image_id="sha256:" + "1" * 64,
+                             repo_digests=["docker.io/library/httpd@sha256:" + "2" * 64])
+        b["evidence"]["inspect_users"]["users"][0]["user"] = "33:33"
+        b["approved_user"] = "33:33"
+        self.other = b["metadata"]["image"]
+        self.path = self.root / "other.json"
+        self.path.write_bytes(inspector.json_bytes(b))
+        return b
+
+    def test_duplicate_image(self):
+        with self.assertRaises(ValueError):
+            EvidenceWorkflow.from_paths(self.workspace, [self.bundle_path] * 2, None)
+
+    def test_platform_mismatch(self):
+        b = self.second()
+        b["metadata"]["architecture"] = "arm64"
+        self.path.write_bytes(inspector.json_bytes(b))
+        with self.assertRaises(ValueError):
+            EvidenceWorkflow.from_paths(self.workspace, [self.bundle_path, self.path], None)
+
+    def test_budget_global(self):
+        self.second()
+        actions = iter([self.req, lambda: self.req(image=self.other)])
+        broker = EvidenceWorkflow.from_paths(self.workspace, [self.path, self.bundle_path],
+                                             lambda *args: next(actions)(), maximum=1)
+        self.assertEqual(broker(self.workspace, ""), "evidence_limit")
+        self.assertEqual(len(broker.records), 1)
+
+    def test_review_topology(self):
+        from environment_pipeline.demo_policy import assess_project
+        evidence = {IMAGE: self.bundle}
+        web = candidate()["services"]["cache"]
+        dep = dict(web)
+        dep.pop("ports")
+        def codes(a, b):
+            return {f["code"] for f in assess_project({"services": {"app": a, "db": b}},
+                                                       evidence, review.local_port)}
+        app = dict(web, depends_on=["db"])
+        self.assertFalse(codes(app, dep))
+        self.assertIn("dependency_invalid", codes(dict(web, depends_on=["missing"]), dep))
+        self.assertIn("dependency_cycle", codes(app, dict(dep, depends_on=["app"])))
+        self.assertIn("unrelated_service", codes(web, dep))
+        self.assertIn("public_service", codes(app, web))
+        self.assertIn("image_not_reviewed", codes(app, dict(dep, image="other:example")))
+        self.assertIn("reviewed_nonroot_profile", codes(app, dict(dep, user="0:0")))
+        self.assertIn("privileged", codes(app, dict(dep, privileged=True)))
+
+    def test_project_real_review_with_simulated_designer(self):
+        import argparse
+        import pipeline
+        self.second()
+        web = candidate(image=self.other, user="33:33")["services"]["cache"]
+        dep = candidate()["services"]["cache"]
+        dep.pop("ports")
+        config = {"services": {"web": dict(web, depends_on=["cache"]), "cache": dep}}
+        actions = iter([lambda: self.req(request_type="inspect_users"),
+                        lambda: self.req(request_type="inspect_users", image=self.other),
+                        lambda: self.propose({"services": {"web": web, "cache": dep}}),
+                        lambda: self.propose(config)])
+        def designer(root, prompt):
+            self.prompts.append(prompt)
+            next(actions)()
+        args = argparse.Namespace(operator_reviewed_image=[IMAGE, self.other], health_profile=None,
+                                  image_evidence=self.bundle_path, additional_image_evidence=[self.path],
+                                  max_attempts=3, max_evidence_requests=2)
+        with patch.object(pipeline, "run_designer", side_effect=designer), contextlib.redirect_stdout(io.StringIO()):
+            result = pipeline.run_demo_design_flow(self.workspace, args)
+        self.assertEqual(result["state"], "offline_review_passed")
+        self.assertEqual(result["attempts"], 2)
+        self.assertFalse(result["execution_authorized"])
+        self.assertIn("unrelated_service", self.prompts[-1])
+        history = self.pipeline / "technical_evidence"
+        for index, expected in (("001", "999:999"), ("002", "33:33")):
+            item = json.loads((history / index / "evidence_result.json").read_bytes())
+            self.assertEqual(item["data"]["users"][0]["user"], expected)
+        self.assertEqual(len(json.loads((history / "summary.json").read_bytes())["published"]), 2)
+
     def test_pipeline_wires_real_offline_review_and_broker(self):
         import argparse
         import pipeline

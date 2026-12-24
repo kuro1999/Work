@@ -26,7 +26,7 @@ except ImportError:
 SCHEMA = "technical_image_evidence_v1"
 KINDS = ("inspect_users", "inspect_entrypoint")
 ACCOUNT = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}\Z")
-IDENTITY = re.compile(r"[1-9][0-9]{0,9}:[1-9][0-9]{0,9}\Z")
+IDENTITY = re.compile(r"[1-9][0-9]{0,9}:(?:0|[1-9][0-9]{0,9})\Z")
 ENTRY_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\Z")
 ENTRY_DIRS = ("/usr/local/bin", "/usr/bin", "/bin")
 MAX_FILE = 16 * 1024
@@ -168,7 +168,7 @@ def account_records(passwd, group):
         p = line.split(":")
         if len(p) == 7 and ACCOUNT.fullmatch(p[0]) and all(x.isascii() and x.isdigit() for x in p[2:4]):
             uid, gid = map(int, p[2:4])
-            if 0 < uid < 2**31 and 0 < gid < 2**31 and gid in gids:
+            if 0 < uid < 2**31 and 0 <= gid < 2**31 and gid in gids:
                 users.append({"name": p[0], "user": f"{uid}:{gid}"})
     if len(users) > 128 or len({u["name"] for u in users}) != len(users):
         raise ValueError("Unsupported account list.")
@@ -179,6 +179,9 @@ def entrypoint_paths(m):
     if not m["entrypoint"]:
         return []
     value = m["entrypoint"][0]
+    # Only a single filename directly under /, taken from Config.Entrypoint.
+    if value.startswith("/") and ENTRY_NAME.fullmatch(value[1:]):
+        return [value]
     for directory in ENTRY_DIRS:
         if value.startswith(directory + "/") and ENTRY_NAME.fullmatch(value[len(directory)+1:]):
             return [value]
@@ -187,7 +190,7 @@ def entrypoint_paths(m):
     return []
 
 
-def collect(image, allowed, approved_account, allow_writable, call):
+def collect(image, allowed, approved_account, allow_writable, call, *, allow_root_group=False):
     """call is operator-side fixed Docker CLI transport; no shell or file paths from agent."""
     parse_image(image)
     allowed = set(allowed)
@@ -229,14 +232,26 @@ def collect(image, allowed, approved_account, allow_writable, call):
         raise ValueError("The specifically approved non-root account was not verified.")
     bundle = {"schema": SCHEMA, "metadata": m, "allowed": sorted(allowed), "evidence": evidence,
               "approved_user": approved[0] if approved else None, "allow_writable_rootfs": allow_writable}
+    if type(allow_root_group) is not bool:
+        raise ValueError("Invalid group approval.")
+    if allow_root_group:
+        bundle.update(schema="technical_image_evidence_v2", allow_root_group=True)
     validate_bundle(bundle)
     return bundle
 
 
 def validate_bundle(b):
-    if (not isinstance(b, dict) or set(b) != {"schema", "metadata", "allowed", "evidence",
-                                              "approved_user", "allow_writable_rootfs"}
-            or b["schema"] != SCHEMA or not isinstance(b["allowed"], list)
+    if not isinstance(b, dict):
+        raise ValueError("Expected an evidence object.")
+    fields = {"schema", "metadata", "allowed", "evidence", "approved_user", "allow_writable_rootfs"}
+    group_approved = b.get("schema") == "technical_image_evidence_v2"
+    if group_approved:
+        fields.add("allow_root_group")
+        if b.get("allow_root_group") is not True:
+            raise ValueError("Missing explicit root group approval.")
+    elif b.get("schema") != SCHEMA:
+        raise ValueError("Unknown evidence schema.")
+    if (set(b) != fields or not isinstance(b["allowed"], list)
             or not all(isinstance(k, str) and k in KINDS for k in b["allowed"])
             or len(set(b["allowed"])) != len(b["allowed"]) or not isinstance(b["evidence"], dict)
             or not set(b["evidence"]) <= set(b["allowed"])
@@ -266,6 +281,8 @@ def validate_bundle(b):
     if user is not None and (not isinstance(user, str) or not IDENTITY.fullmatch(user)
                              or user not in {u["user"] for u in users}):
         raise ValueError("Approved user is not supported by account evidence.")
+    if group_approved != (user is not None and user.endswith(":0")):
+        raise ValueError("Root group approval must match the selected account exactly.")
     if b["allow_writable_rootfs"] and user is None:
         raise ValueError("Missing approved non-root account.")
     return b
@@ -286,6 +303,8 @@ def main(argv=None):
     p.add_argument("--allow-evidence", choices=KINDS, action="append", default=[])
     p.add_argument("--approve-user", help="Independently approved account name; resolved from image files.")
     p.add_argument("--allow-writable-rootfs", action="store_true")
+    p.add_argument("--allow-root-group", action="store_true",
+                   help="Explicitly approve primary GID 0 for the selected non-root account.")
     p.add_argument("--docker-sudo", action="store_true")
     args = p.parse_args(argv)
     if os.geteuid() == 0:
@@ -298,7 +317,8 @@ def main(argv=None):
         if out.exists() or out.is_symlink() or out.parent.resolve(strict=True) != out.parent:
             raise ValueError("Output must be a new canonical operator file.")
         bundle = collect(args.image, args.allow_evidence, args.approve_user,
-                         args.allow_writable_rootfs, lambda *cmd: bounded_call(prefix, *cmd))
+                         args.allow_writable_rootfs, lambda *cmd: bounded_call(prefix, *cmd),
+                         allow_root_group=args.allow_root_group)
         raw = json_bytes(bundle)
         if len(raw) > 65536:
             raise ValueError("Evidence bundle exceeds review size limit.")

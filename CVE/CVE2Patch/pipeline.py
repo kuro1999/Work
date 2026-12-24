@@ -106,6 +106,46 @@ def run_supervised_setup(workspace: Path, args):
     subprocess.run(command, check=True)
 
 
+def run_project_review(workspace, args):
+    """Use the existing design loop without creating a runtime-compatible receipt."""
+    import yaml
+    from environment_pipeline.compose_review import UniqueLoader, local_port, bind_request
+    from environment_pipeline.demo_policy import OFFLINE_POLICY, assess_project, finding
+    from environment_pipeline.evidence_workflow import EvidenceWorkflow, MAX_REQUESTS
+    from environment_pipeline.image_inspector import load_bundle, digest, write_new, json_bytes
+    from environment_pipeline.repair_loop import canonical_file, run_demo_cycle
+
+    paths = [args.image_evidence, *(args.additional_image_evidence or [])]
+    broker = EvidenceWorkflow.from_paths(workspace, paths, run_designer,
+                                         maximum=args.max_evidence_requests or MAX_REQUESTS)
+    if sorted(args.operator_reviewed_image) != sorted(broker.images):
+        raise ValueError("Serve un'approvazione esatta per ogni immagine.")
+    evidence = {image: pair[0] for image, pair in broker.images.items()}
+
+    def review(root):
+        broker.verify_archive()
+        if [load_bundle(path, root)[1] for path in paths] != [p[1] for p in broker.images.values()]:
+            raise ValueError("Evidenze modificate durante il design.")
+        candidate = broker.generated / "compose.yaml"
+        raw = canonical_file(candidate)
+        _, binding = bind_request(candidate, broker.generated / "deployment_request.json", digest(raw))
+        try:
+            findings = assess_project(yaml.load(raw, Loader=UniqueLoader), evidence, local_port)
+        except (yaml.YAMLError, ValueError, RecursionError, TypeError):
+            findings = [finding("invalid_project", "Invalid Compose document.", retryable=True)]
+        result = {**binding, "review_policy": OFFLINE_POLICY, "findings": findings,
+                  "structural_review": "findings" if findings else "no_findings_in_checked_subset",
+                  "collection_sha256": broker.bundle_sha256, "deployment": "not_executed",
+                  "authorization": "requires_independent_operator_review", "execution_authorized": False}
+        write_new(broker.pipeline / "review_result.json", json_bytes(result))
+
+    try:
+        return run_demo_cycle(workspace, args.operator_reviewed_image, args.max_attempts or 3,
+                              broker, review, project_offline=True)
+    finally:
+        broker.finish()
+
+
 def run_demo_design_flow(workspace: Path, args, *, experiment=None):
     from environment_pipeline.repair_loop import run_demo_cycle
     from environment_pipeline.demo_policy import parse_image
@@ -118,6 +158,10 @@ def run_demo_design_flow(workspace: Path, args, *, experiment=None):
         if profile.is_relative_to(workspace):
             raise ValueError("Profilo health indipendente richiesto fuori dalla workspace.")
 
+    if getattr(args, "offline_project", False) or getattr(args, "additional_image_evidence", None):
+        if experiment is not None or profile is not None:
+            raise ValueError("La revisione multiservizio è solo offline.")
+        return run_project_review(workspace, args)
     bundle = None
     bundle_hash = None
     designer = experiment["designer"] if experiment is not None else run_designer
@@ -260,6 +304,10 @@ def main(argv=None):
         "--supervised-setup", action="store_true",
         help="Avvia un demo mantenuto e approvato indipendentemente, usando un digest locale.",
     )
+    parser.add_argument("--offline-project", action="store_true",
+                        help="Revisione offline del progetto anche con una sola immagine distinta.")
+    parser.add_argument("--additional-image-evidence", type=Path, action="append",
+                        help="Bundle aggiuntivo per progettazione e revisione esclusivamente offline.")
     parser.add_argument("--image-evidence", type=Path, help="Bundle tecnico indipendente per demo design e setup.")
     parser.add_argument("--max-evidence-requests", type=int, choices=range(1, 4),
                         help="Solo demo design con bundle tecnico; default 3.")
@@ -289,6 +337,9 @@ def main(argv=None):
 
     if (args.design or args.feedback) and os.geteuid() == 0:
         parser.error("Non eseguire le fasi agentiche come root.")
+    if (args.offline_project or args.additional_image_evidence) and not (
+            args.demo and args.design and args.image_evidence and not args.health_profile):
+        parser.error("La revisione progetto richiede --demo --design --image-evidence senza health profile.")
     if args.max_evidence_requests is not None and not (args.demo and args.design and args.image_evidence):
         parser.error("--max-evidence-requests richiede --demo --design --image-evidence.")
     if args.image_evidence is not None and not ((args.demo and args.design) or

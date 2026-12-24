@@ -104,7 +104,7 @@ def finding(code, reason, *, retryable=False, forbidden=False, location="compose
             "retryable": bool(retryable and not forbidden)}
 
 
-def assess_demo(config, approved_images, local_port, *, image_evidence=None):
+def assess_demo(config, approved_images, local_port, *, image_evidence=None, internal=False):
     """Return findings, normalized readiness bindings and selected profile.
 
     Findings never authorize execution; any finding blocks setup.
@@ -183,6 +183,8 @@ def assess_demo(config, approved_images, local_port, *, image_evidence=None):
             add("unsupported_hardening", "Custom user, command or tmpfs is not a verified profile; do not remove necessary protections.", location="service")
     raw_ports = service.get("ports")
     ports, seen = [], set()
+    if internal and "ports" not in service:
+        return findings, normalized, profile
     if not isinstance(raw_ports, list) or not raw_ports:
         add("missing_ports", "Specify at least one literal loopback TCP port.", retryable=True, location="service")
     else:
@@ -240,3 +242,65 @@ def contract_prompt(approved_images, *, image_evidence=None):
         "non sono conciliabili, segnala il limite e fermati; non improvvisare "
         "autorizzazioni o esecuzioni. Produci Compose, README e richiesta tramite il plugin."
     )
+
+
+OFFLINE_POLICY = "maintained_project_offline_v1"
+OFFLINE_CONTRACT = (
+    "Solo progettazione offline di demo mantenute. Nessun avvio autorizzato. "
+    "Usa solo services e le immagini dei metadati. Un solo servizio applicativo "
+    "pubblica porte TCP su 127.0.0.1. Le dipendenze restano interne, senza ports. "
+    "Dichiara depends_on come liste di nomi senza cicli. Ogni servizio deve "
+    "essere raggiungibile dall'applicazione tramite depends_on. Per ogni servizio "
+    "usa image, user numerico approvato, read_only true (false solo se autorizzato), "
+    "cap_drop [ALL], security_opt [no-new-privileges:true], restart 'no'. "
+    "Niente altri campi. Se manca un'immagine necessaria, segnala il limite."
+)
+
+
+def assess_project(config, evidence, local_port):
+    """Check a maintained demo topology offline. No runtime authorization."""
+    from graphlib import TopologicalSorter, CycleError
+    if not isinstance(config, dict) or set(config) != {"services"}:
+        return [finding("project_shape", "Expected only services.", retryable=True)]
+    services = config["services"]
+    if not isinstance(services, dict) or not services:
+        return [finding("missing_service", "Expected a service mapping.", retryable=True)]
+    graph, public, findings = {}, [], []
+    for name, service in services.items():
+        if (not isinstance(name, str) or not SERVICE_NAME.fullmatch(name)
+                or not isinstance(service, dict) or not all(isinstance(k, str) for k in service)):
+            return [finding("service_shape", "Invalid service.", retryable=True)]
+        deps = service.get("depends_on", [])
+        if (not isinstance(deps, list) or not all(isinstance(d, str) and d in services for d in deps)
+                or len(set(deps)) != len(deps)):
+            return [finding("dependency_invalid", "Use distinct known services.", location=name, retryable=True)]
+        graph[name] = deps
+        fields = dict(service)
+        fields.pop("depends_on", None)
+        if "ports" in fields:
+            public.append(name)
+        image = fields.get("image")
+        if not isinstance(image, str) or image not in evidence:
+            findings.append(finding("image_not_reviewed", "Missing independent image evidence.", location=name))
+            continue
+        issues, _, _ = assess_demo({"services": {name: fields}}, [image], local_port,
+                                   image_evidence=evidence[image], internal="ports" not in fields)
+        findings.extend({**issue, "location": name} for issue in issues)
+        if "tmpfs" in fields or "command" in fields:
+            findings.append(finding("unsupported_override", "Keep image defaults.", location=name))
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError:
+        findings.append(finding("dependency_cycle", "Remove circular dependencies.", retryable=True))
+    if len(public) != 1:
+        findings.append(finding("public_service", "Publish ports on one application.", retryable=True))
+    else:
+        visited, pending = set(), public[:]
+        while pending:
+            node = pending.pop()
+            if node not in visited:
+                visited.add(node)
+                pending.extend(graph[node])
+        if visited != set(services):
+            findings.append(finding("unrelated_service", "Check disconnected services.", retryable=True))
+    return findings

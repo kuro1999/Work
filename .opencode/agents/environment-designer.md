@@ -82,3 +82,12 @@ Per le applicazioni dimostrative destinate al setup supervisionato:
   di superare la revisione automatica.
 - Non considerare una configurazione automaticamente autorizzata
   al deployment.
+
+## Evidenze di più immagini
+
+Quando il contratto indica la revisione offline di un progetto, associa ogni
+servizio alla sua immagine esatta. Chiedi ogni approfondimento una sola volta
+per immagine. Non trasferire identità o autorizzazioni tra immagini. Descrivi
+le dipendenze necessarie senza aggiungere servizi solo perché disponibili.
+Se manca un'immagine, segnala la dipendenza all'operatore. Il superamento
+della revisione offline non comporta alcuna autorizzazione al deployment.
