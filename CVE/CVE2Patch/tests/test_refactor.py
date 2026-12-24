@@ -7,7 +7,7 @@ import unittest
 
 import yaml
 
-from environment_pipeline import artifacts, project_runtime, supervised_setup
+from environment_pipeline import artifacts, project_runtime, runtime_checks, supervised_setup
 from environment_pipeline.compose_review import local_port
 from environment_pipeline.demo_policy import HTTPD_PROFILE, L1_RESOURCE_LIMITS, assess_demo, assess_project
 from environment_pipeline.design_hypothesis import catalog
@@ -76,6 +76,24 @@ class PackageTests(unittest.TestCase):
 
 
 class CompatibilityTests(unittest.TestCase):
+    def test_private_inputs_rechecked_before_compose(self):
+        for name in ("compose.yaml", ".env"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                run = runtime_checks.ComposeRun(Path(temp).resolve(), candidate(), project_checks=True)
+                run.call = lambda *args: self.fail("Changed input reached Docker")
+                (run.directory / name).write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "configuration changed"):
+                    run.compose("ps")
+
+    def test_project_requires_evidence_before_transport(self):
+        with tempfile.TemporaryDirectory() as temp:
+            run = runtime_checks.ComposeRun(Path(temp).resolve(), candidate(), project_checks=True)
+            with self.assertRaises(ValueError):
+                run.preflight(self.fail, {"cache": None}, {"services": {}}, legacy_tag="example")
+            with self.assertRaises(ValueError):
+                run.check("cache", {}, None, self.fail)
+            self.assertFalse(run.attempted)
+
     def test_one_service_common_runtime_fields(self):
         raw = yaml.safe_dump(candidate()).encode()
         profile = {"readiness": [{"kind": "redis_ping", "port": 16379}],

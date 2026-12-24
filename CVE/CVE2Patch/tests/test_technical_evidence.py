@@ -18,7 +18,7 @@ import pipeline
 
 from environment_pipeline import compose_review as review
 from environment_pipeline import image_inspector as inspector
-from environment_pipeline import supervised_setup as setup
+from environment_pipeline import runtime_checks, supervised_setup as setup
 from environment_pipeline.demo_policy import assess_demo, assess_project
 from environment_pipeline.evidence_workflow import EvidenceWorkflow
 from environment_pipeline.repair_loop import run_demo_cycle
@@ -167,7 +167,7 @@ class ProfileTests(unittest.TestCase):
                                 "SecurityOpt": ["no-new-privileges:true"]},
                  "NetworkSettings": {"Ports": {"6379/tcp": [{"HostIp": "127.0.0.1", "HostPort": "16379"}]}}}
         def verify(v):
-            return setup.verify_container(lambda *a: json.dumps([v]), lambda *a: CID,
+            return runtime_checks.verify_container(lambda *a: json.dumps([v]), lambda *a: CID,
                                           "cache", runtime, ID, "demo",
                                           image_metadata=self.bundle["metadata"])
         self.assertEqual(verify(value), CID)

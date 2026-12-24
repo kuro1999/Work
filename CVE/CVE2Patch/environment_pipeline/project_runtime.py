@@ -1,16 +1,11 @@
 """Maintained application demos only. Operator-side helpers for the experiment controller."""
-from pathlib import Path
-import json
 import os
-import secrets
-import tempfile
 import time
 import yaml
 
 from .compose_review import UniqueLoader, local_port, review_health_profile
 from .demo_policy import assess_project, bind_demo_probe, L1_RESOURCE_LIMITS
-from .image_inspector import metadata_from_inspect
-from .artifacts import json_bytes, digest, write_new
+from .artifacts import json_bytes, write_new
 
 from . import runtime_checks as setup
 
@@ -63,73 +58,24 @@ def run(plan, directory, *, transport=None, health=None):
         raise ValueError("Operator must not run as root.")
     from lab.health_checks import check_health, VERSION_PROBES
     probe = bind_demo_probe(metadata[target]["image"], profile, target, VERSION_PROBES)
-    project = "demo" + secrets.token_hex(12)
-    work = Path(tempfile.mkdtemp(dir=directory, prefix="runtime-"))
-    path = work / "compose.yaml"
-    raw = yaml.safe_dump(runtime, sort_keys=True).encode()
-    write_new(path, raw)
-    write_new(work / ".env", b"")
-    call = transport or (lambda *a, **kw: setup.docker_call(work, *a, docker_sudo=True, **kw))
-    def compose(*args, **kw):
-        if (path.resolve(strict=True) != path or path.read_bytes() != raw or
-                (work / ".env").resolve(strict=True) != work / ".env" or (work / ".env").read_bytes()):
-            raise ValueError("Runtime input changed.")
-        return call("compose", "--project-name", project, "--project-directory", str(work),
-                    "--file", str(path), "--env-file", str(work / ".env"), *args, **kw)
-
-    result = {"project": project, "runtime_sha256": digest(raw), "stage": "preflight",
+    run = setup.ComposeRun(directory, runtime, project_checks=True)
+    call = transport or (lambda *a, **kw: setup.docker_call(run.directory, *a, docker_sudo=True, **kw))
+    result = {"project": run.project, "runtime_sha256": run.checksum, "stage": "preflight",
               "services": {}, "cleanup": "not_required", "category": "preflight_failed"}
     write_new(directory / "runtime-plan.json", json_bytes(result))
-    def verify():
-        for name, meta in metadata.items():
-            result["service"] = name
-            cid = setup.verify_container(call, compose, name, runtime, meta["image_id"], project,
-                                         image_metadata=meta)
-            record = result["services"].setdefault(name, {"id": cid, "image_id": meta["image_id"]})
-            if record["id"] != cid:
-                raise ValueError("Container changed during readiness.")
-            state = json.loads(call("container", "inspect", cid))[0]["State"]
-            record["health"] = (state.get("Health") or {}).get("Status", "not_configured")
-            if state.get("Running") is not True:
-                raise setup.RuntimeNotRunning(state)
-    def version(*args, **kw):
-        if not probe or tuple(args) != probe[1]:
-            raise ValueError("Unbound probe.")
-        return compose(*probe[2], timeout=20, merge_stderr=True)
-
-    def remaining():
-        label = "label=com.docker.compose.project=" + project
-        return any(call(kind, "ls", *extra, "--quiet", "--filter", label).strip()
-                   for kind, extra in (("container", ["--all"]), ("network", []), ("volume", [])))
-    attempted = False
     try:
-        for name, meta in metadata.items():
-            result["service"] = name
-            image = runtime["services"][name]["image"]
-            current = setup.inspect_image(call, meta["image"])
-            if (setup.inspect_image(call, image)["Id"] != meta["image_id"] or
-                    metadata_from_inspect(json_bytes([current]), meta["image"]) != meta):
-                raise ValueError("Image drift.")
-        if remaining():
-            raise ValueError("Project already exists.")
-        result.update(stage="startup", service=None)
-        attempted = True
-        compose("up", "--detach", "--no-build", "--pull", "never", timeout=120)
-        result["stage"] = "identity"
-        verify()
-        result.update(stage="readiness", service=target)
-        observed = (health or check_health)(profile, version)
+        run.preflight(call, metadata, result)
+        observed = run.check(target, profile, probe, health or check_health)
         result["attempts"] = observed.get("attempts")
         result["checks"] = [{k: c[k] for k in ("kind", "port", "status", "probe", "observed") if k in c}
                             for c in observed.get("checks", [])]
-        result["stage"] = "identity"
-        verify()
         if observed["state"] == "ok":
             for _ in range(profile.get("attempts", 12) - 1):
                 if not any(r["health"] == "starting" for r in result["services"].values()):
                     break
                 time.sleep(2)
-                verify()
+                result["stage"] = "identity"
+                run.verify()
         result.update(stage="readiness", service=target)
         if observed["state"] == "failed":
             result["category"] = "version_failed" if observed.get("stage") == "version" else "readiness_failed"
@@ -149,14 +95,8 @@ def run(plan, directory, *, transport=None, health=None):
     except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
         result["category"] = getattr(exc, "code", "verification_failed")
     finally:
-        if attempted:
-            result["cleanup"] = "failed"
-            try:
-                compose("down", "--volumes", "--remove-orphans", timeout=120)
-                if not remaining():
-                    result["cleanup"] = "removed"
-            except (ValueError, OSError, RuntimeError):
-                pass
+        if run.attempted:
+            result["cleanup"] = run.cleanup()
             if result["cleanup"] != "removed":
                 result["category"] = "cleanup_failed"
     return result

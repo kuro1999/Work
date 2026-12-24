@@ -2,8 +2,14 @@
 import json
 import os
 import re
+import secrets
 import subprocess
+import tempfile
+from pathlib import Path
 
+import yaml
+
+from .artifacts import digest, json_bytes, write_new
 from .demo_policy import DIGEST, L1_RESOURCE_LIMITS, parse_image
 
 
@@ -115,7 +121,7 @@ def matching_storage(host, mounts, expected, project):
     return volumes == [project + "_" + v.split(":")[0] for v in expected.get("volumes", [])]
 
 
-def verify_container(call, compose, service, runtime, expected_id, project, *, image_metadata=None):
+def verify_container(call, compose, service, runtime, expected_id, project, *, image_metadata=None, records=None):
     ids = compose("ps", "--all", "--quiet", service).split()
     if len(ids) != 1 or not re.fullmatch(r"[0-9a-f]{12,64}", ids[0]):
         raise ValueError("Expected one container belonging to this project.")
@@ -181,4 +187,122 @@ def verify_container(call, compose, service, runtime, expected_id, project, *, i
                 or host.get("NanoCpus") != int(BOUNDED_RESOURCES["cpus"] * 10**9)
                 or host.get("PidsLimit") != BOUNDED_RESOURCES["pids_limit"]):
             raise ValueError("Runtime resource limits differ from the operator-side policy.")
+    if records is not None:
+        record = records.setdefault(service, {"id": ids[0], "image_id": expected_id})
+        if record["id"] != ids[0]:
+            raise ValueError("Container changed during verification.")
+        record["health"] = (state.get("Health") or {}).get("Status", "not_configured")
     return ids[0]
+
+
+class ComposeRun:
+    """One private Compose invocation for an independently reviewed runtime."""
+    DOWN = ("down", "--volumes", "--remove-orphans")
+
+    def __init__(self, parent, runtime, *, project_checks):
+        self.project_checks = project_checks
+        prefix = "runtime-" if project_checks else "cve2patch-demo-"
+        self.runtime = runtime
+        self.directory = directory = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+        self.project = ("demo" + secrets.token_hex(12) if project_checks else
+                        "cve2patchdemo" + directory.name.rsplit("-", 1)[-1].lower())
+        self.path, self.env = directory / "compose.yaml", directory / ".env"
+        self.raw = yaml.safe_dump(runtime, sort_keys=True).encode()
+        self.checksum = digest(self.raw)
+        write_new(self.path, self.raw)
+        write_new(self.env, b"")
+        self.prefix = ("compose", "--project-name", self.project, "--project-directory", str(directory),
+                       "--file", str(self.path), "--env-file", str(self.env))
+        self.ready = self.attempted = False
+        self.records = {}
+        self.identities = {}
+
+    def compose(self, *args, **kwargs):
+        for path, data in ((self.path, self.raw), (self.env, b"")):
+            if path.resolve(strict=True) != path or path.read_bytes() != data:
+                raise ValueError("Private runtime configuration changed; operator review required.")
+        return self.call(*self.prefix, *args, **kwargs)
+
+    def remaining(self):
+        label = "label=com.docker.compose.project=" + self.project
+        return any(self.call(kind, "ls", *extra, "--quiet", "--filter", label).strip()
+                   for kind, extra in (("container", ["--all"]), ("network", []), ("volume", [])))
+
+    def preflight(self, call, images, status, *, legacy_tag=None):
+        """Require complete metadata except for the original tag-only single demo."""
+        from .image_inspector import metadata_from_inspect
+
+        self.ready = False
+        self.call, self.status = call, status
+        if self.project_checks:
+            self.records = status["services"]
+        if not images or images.keys() != self.runtime["services"].keys():
+            raise ValueError("Missing service identity.")
+        if legacy_tag is not None:
+            if self.project_checks or len(images) != 1 or next(iter(images.values())) is not None:
+                raise ValueError("Only a historical single-service demo can omit image evidence.")
+        elif any(not isinstance(meta, dict) for meta in images.values()):
+            raise ValueError("Missing image evidence.")
+        for name, meta in images.items():
+            if self.project_checks:
+                status["service"] = name
+            pin = self.runtime["services"][name]["image"]
+            identity = inspect_image(call, pin)["Id"]
+            image = legacy_tag if meta is None else meta["image"]
+            current = inspect_image(call, image)
+            if current["Id"] != identity:
+                raise ValueError("Local image tag and approved digest have different identities.")
+            if meta is not None and (identity != meta["image_id"] or
+                    metadata_from_inspect(json_bytes([current]), meta["image"]) != meta):
+                raise ValueError("Local image identity or metadata changed after inspection.")
+            self.identities[name] = (identity, meta)
+        if self.project_checks and self.remaining():
+            raise ValueError("Project already exists.")
+        self.ready = True
+
+    def verify(self):
+        for name, (identity, evidence) in self.identities.items():
+            if self.project_checks:
+                self.status["service"] = name
+            verify_container(self.call, self.compose, name, self.runtime, identity, self.project,
+                             image_metadata=evidence, records=self.records)
+
+    def check(self, target, profile, probe, health, *, before_start=None):
+        def version(*args, **kwargs):
+            if probe is None or tuple(args) != probe[1]:
+                raise ValueError("Version probe is not bound to the reviewed service.")
+            return self.compose(*probe[2], timeout=min(kwargs.get("timeout", 20), 20), merge_stderr=True)
+
+        if not self.ready or self.attempted or target not in self.identities:
+            raise ValueError("Expected one preflight per runtime attempt.")
+        status = self.status
+        status["stage"] = "startup"
+        if self.project_checks:
+            status["service"] = None
+        if before_start:
+            before_start()
+        self.attempted = True
+        self.compose("up", "--detach", "--no-build", "--pull", "never", timeout=120)
+        status["stage"] = "identity"
+        self.verify()
+        if self.project_checks:
+            status["service"] = target
+        else:
+            status.update(image_identity="verified", image_id=self.identities[target][0])
+        status["stage"] = "readiness"
+        observed = health(profile, version)
+        status["stage"] = "identity"
+        self.verify()
+        status["stage"] = "readiness"
+        if self.project_checks:
+            status["service"] = target
+        return observed
+
+    def cleanup(self):
+        try:
+            self.compose(*self.DOWN, timeout=120)
+            if not self.project_checks or not self.remaining():
+                return "removed"
+        except (ValueError, OSError, RuntimeError):
+            pass
+        return "failed"

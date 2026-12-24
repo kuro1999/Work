@@ -12,7 +12,7 @@ import uuid
 import yaml
 
 from environment_pipeline import compose_review as reviewer
-from environment_pipeline import supervised_setup as setup
+from environment_pipeline import runtime_checks, supervised_setup as setup
 from environment_pipeline.demo_policy import HTTPD_PROFILE, POLICY_ID, assess_demo
 from environment_pipeline.repair_loop import run_demo_cycle
 from environment_pipeline.operator_workflow import workflow_status
@@ -74,10 +74,10 @@ class PolicyTests(unittest.TestCase):
             return json.dumps([inspect])
         def compose(*args):
             return "c" * 64
-        self.assertEqual(setup.verify_container(call, compose, "httpd", runtime, image_id, "demo"), "c" * 64)
+        self.assertEqual(runtime_checks.verify_container(call, compose, "httpd", runtime, image_id, "demo"), "c" * 64)
         inspect["Config"]["User"] = "0:0"
         with self.assertRaises(ValueError):
-            setup.verify_container(call, compose, "httpd", runtime, image_id, "demo")
+            runtime_checks.verify_container(call, compose, "httpd", runtime, image_id, "demo")
 
     def test_fixed_profile_cannot_be_applied_to_another_repo(self):
         candidate = config(**HTTPD_PROFILE)
@@ -204,9 +204,9 @@ class LoopTests(unittest.TestCase):
 
 class PrivilegeTests(unittest.TestCase):
     def test_docker_sudo_only_fixed_binary(self):
-        with patch.object(setup.subprocess, "run") as call:
+        with patch.object(runtime_checks.subprocess, "run") as call:
             call.return_value.stdout = "simulated"
-            setup.docker_call(Path("/tmp"), "image", "inspect", DIGEST, docker_sudo=True)
+            runtime_checks.docker_call(Path("/tmp"), "image", "inspect", DIGEST, docker_sudo=True)
         cmd = call.call_args.args[0]
         self.assertEqual(cmd[:5], ["/usr/bin/sudo", "-n", "-H", "--", "/usr/bin/docker"])
         self.assertFalse(call.call_args.kwargs.get("shell", False))

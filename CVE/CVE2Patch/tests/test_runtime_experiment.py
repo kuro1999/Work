@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import uuid
 
 import yaml
@@ -18,7 +19,7 @@ from environment_pipeline.design_hypothesis import validate_hypothesis
 from environment_pipeline.image_inspector import json_bytes, digest
 from environment_pipeline.compose_review import PIPELINE_REL, READY_SCOPE
 from tests.fixtures import bundle, candidate, image_record, IMAGE, PIN, ID, CID
-from environment_pipeline import supervised_setup as setup
+from environment_pipeline import runtime_checks, supervised_setup as setup
 from environment_pipeline.operator_workflow import publish_supervised_result
 
 
@@ -43,7 +44,7 @@ class FakeBackend:
     def revoke(self):
         self.revokes += 1
 
-    def execute(self, api, workspace, args):
+    def execute(self, api, workspace, args, *, plan=None):
         self.calls.append(args)
         if self.mode == "missing_receipt":
             return
@@ -336,9 +337,7 @@ class ExperimentTests(unittest.TestCase):
             self.approve(additional_image_digest=["redis@sha256:" + "f" * 64])
         self.assertEqual(self.state()["used"]["runtime_attempts"], 0)
 
-    def project_execution(self, mode="ok"):
-        from environment_pipeline import project_runtime as runtime
-        self.start_project()
+    def simulated_transport(self, target, mode="ok"):
         calls = []
         context = {}
         def call(*args, **kwargs):
@@ -350,17 +349,21 @@ class ExperimentTests(unittest.TestCase):
             if args[0] == "compose":
                 context["project"] = args[2]
                 if "ps" in args:
-                    return CID if args[-1] == "app" else "d"*64
+                    if mode == "replacement" and context.get("checked") and args[-1] == "db":
+                        return "e" * 64
+                    return CID if args[-1] == target else "d"*64
                 if "down" in args:
                     context["down"] = True
                     return ""
                 if "up" in args:
+                    if mode == "startup_error":
+                        raise RuntimeError("simulated startup error")
                     self.assertIn("--no-build", args)
                     self.assertEqual(args[-1], "never")
                     return ""
             if args[:2] == ("container", "inspect"):
                 app = args[-1] == CID
-                name = "app" if app else "db"
+                name = target if app else "db"
                 ports = {"6379/tcp": [{"HostIp": "127.0.0.1", "HostPort": "16379"}]}
                 state = {"Running": True}
                 if not app and mode != "missing":
@@ -377,19 +380,60 @@ class ExperimentTests(unittest.TestCase):
                     "Mounts": [], "NetworkSettings": {"Ports": ports if app else {}}
                 }])
             raise AssertionError(args)
+        return call, calls, context
+
+    def approve_project(self, call, health, *, expected_revokes=1, **kwargs):
+        from environment_pipeline import project_runtime
+        self.backend = exp.DockerDemoBackend(exp.PROJECT_BACKEND)
+        runner = project_runtime.run
+        with patch.object(self.backend, "revoke") as revoke, patch.object(
+                project_runtime, "run", side_effect=lambda plan, root: runner(
+                    plan, root, transport=call, health=health)):
+            state = self.approve(**kwargs)
+        self.assertEqual(revoke.call_count, expected_revokes)
+        return state
+
+    def test_project_single_service_uses_shared_runner(self):
+        self.initial(project=True)
+        call, calls, _ = self.simulated_transport("cache")
+        state = self.approve_project(call, lambda *_: {"state": "ok", "attempts": 1})
+        self.assertEqual(state["phase"], "runtime_validated")
+        self.assertEqual(state["last_runtime"]["cleanup"], "removed")
+        for action in ("up", "down"):
+            self.assertEqual(sum(action in args for args in calls), 1)
+        self.assertEqual(sum(args[:2] == ("container", "inspect") for args in calls), 2)
+
+    def test_backend_rejects_mismatched_plan(self):
+        with self.assertRaises(ValueError):
+            exp.DockerDemoBackend(exp.PROJECT_BACKEND).execute(None, None, None)
+        with self.assertRaises(ValueError):
+            exp.DockerDemoBackend().execute(None, None, None, plan=())
+
+    def project_execution(self, mode="ok"):
+        self.start_project()
+        call, calls, context = self.simulated_transport("app", mode)
         def health(profile, compose):
+            context["checked"] = True
             return {"state": "failed" if mode == "retry" else "ok", "attempts": 1}
         if mode == "retry":
             spec, h = self.project_case(environment={"TZ": "UTC"})
             spec["services"]["db"]["image"] = IMAGE + "2"
             self.actions = [(spec, h)]
-        self.backend.backend_id = exp.PROJECT_BACKEND
-        self.backend.execute_project = lambda plan, directory: runtime.run(
-            plan, directory, transport=call, health=health)
-        state = self.approve(additional_image_digest=[PIN])
+        state = self.approve_project(call, health, expected_revokes=2 if mode == "retry" else 1,
+                                     additional_image_digest=[PIN])
         self.assertTrue(context["down"])
         self.assertEqual(sum("up" in c for c in calls), 1)
         return state
+
+    def test_project_replaced_dependency_stops(self):
+        state = self.project_execution("replacement")
+        self.assertEqual(state["reason"], "verification_failed")
+        self.assertEqual(state["last_runtime"]["service"], "db")
+
+    def test_project_failed_start_cleans(self):
+        state = self.project_execution("startup_error")
+        self.assertEqual(state["last_runtime"]["stage"], "startup")
+        self.assertEqual(state["last_runtime"]["cleanup"], "removed")
 
     def test_project_runtime(self):
         state = self.project_execution()
@@ -416,39 +460,13 @@ class ExperimentTests(unittest.TestCase):
 
     def test_controller_integrates_with_real_runner_using_simulated_docker(self):
         self.initial()
-        calls = []
-        context = {}
-        def call(*args, **kwargs):
-            calls.append(args)
-            if args[:2] == ("image", "inspect"):
-                return json.dumps([image_record()])
-            if args[0] == "compose":
-                context["project"] = args[2]
-                if "ps" in args:
-                    return CID
-                if "up" in args or "down" in args:
-                    return ""
-            if args[:2] == ("container", "inspect"):
-                return json.dumps([{
-                    "Image": ID, "State": {"Running": True},
-                    "Config": {"Labels": {"com.docker.compose.project": context["project"],
-                                          "com.docker.compose.service": "cache"},
-                               "User": "999:999", "Entrypoint": ["docker-entrypoint.sh"],
-                               "Cmd": ["redis-server"]},
-                    "HostConfig": {"Memory": 512 * 1024**2, "NanoCpus": 10**9, "PidsLimit": 128,
-                                   "ReadonlyRootfs": True, "Privileged": False, "CapDrop": ["ALL"],
-                                   "SecurityOpt": ["no-new-privileges:true"]},
-                    "Mounts": [],
-                    "NetworkSettings": {"Ports": {"6379/tcp": [{"HostIp": "127.0.0.1",
-                                                               "HostPort": "16379"}]}}
-                }])
-            raise AssertionError(args)
+        call, calls, _ = self.simulated_transport("cache")
         def health(profile, compose):
             return {"state": "ok", "attempts": 1, "checks": [
                 {"kind": "redis_ping", "port": 16379},
                 {"kind": "version", "probe": "redis", "observed": "8.12.2"}]}
         class Backend(FakeBackend):
-            def execute(self, api, workspace, args):
+            def execute(self, api, workspace, args, *, plan=None):
                 self.calls.append(args)
                 return setup.run_setup(workspace, args.approved_compose, args.image_digest,
                                        args.health_profile, args.receipt_file,
@@ -517,14 +535,14 @@ class RuntimeObservationTests(unittest.TestCase):
                                                   "com.docker.compose.service": "cache"}},
                 "State": {"Running": False, "ExitCode": 1, "OOMKilled": False}}
         def check(value):
-            return setup.verify_container(lambda *a: json.dumps([value]), lambda *a: CID,
+            return runtime_checks.verify_container(lambda *a: json.dumps([value]), lambda *a: CID,
                                           "cache", {"services": {"cache": {}}}, ID, "demo")
-        with self.assertRaises(setup.RuntimeNotRunning) as error:
+        with self.assertRaises(runtime_checks.RuntimeNotRunning) as error:
             check(item)
         self.assertEqual(error.exception.observation["exit_code"], 1)
         with self.assertRaises(ValueError) as error:
             check({**item, "Image": "sha256:" + "f"*64})
-        self.assertNotIsInstance(error.exception, setup.RuntimeNotRunning)
+        self.assertNotIsInstance(error.exception, runtime_checks.RuntimeNotRunning)
 
     def test_failure_categories_do_not_guess_filesystem_error(self):
         r = {"state": "application_health_failed", "health": {"state": "failed"},
@@ -540,13 +558,13 @@ class RuntimeObservationTests(unittest.TestCase):
 
     def test_resources_corroborated_by_runtime(self):
         runtime = {"services": {"cache": {"ports": [{"target": 6379, "published": "16379"}],
-                                          **setup.BOUNDED_RESOURCES}}}
+                                          **runtime_checks.BOUNDED_RESOURCES}}}
         item = {"Image": ID, "State": {"Running": True},
                 "Config": {"Labels": {"com.docker.compose.project": "demo", "com.docker.compose.service": "cache"}},
                 "NetworkSettings": {"Ports": {"6379/tcp": [{"HostIp": "127.0.0.1", "HostPort": "16379"}]}},
                 "HostConfig": {"Memory": 512 * 1024**2, "NanoCpus": 10**9, "PidsLimit": 128}}
         def verify():
-            return setup.verify_container(lambda *a: json.dumps([item]), lambda *a: CID,
+            return runtime_checks.verify_container(lambda *a: json.dumps([item]), lambda *a: CID,
                                           "cache", runtime, ID, "demo")
         self.assertEqual(verify(), CID)
         item["HostConfig"]["Memory"] = 0

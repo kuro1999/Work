@@ -281,11 +281,12 @@ class DockerDemoBackend:
     def __init__(self, backend_id=BACKEND):
         self.backend_id = backend_id
 
-    def execute_project(self, plan, target):
-        from .project_runtime import run
-        return run(plan, target)
-
-    def execute(self, api, workspace, args):
+    def execute(self, api, workspace, args, *, plan=None):
+        if (plan is not None) != (self.backend_id == PROJECT_BACKEND):
+            raise ValueError("Runtime plan does not match the approved backend.")
+        if plan is not None:
+            from .project_runtime import run
+            return run(plan, args.receipt_file.parent)
         try:
             api.run_supervised_setup(workspace, args)
         except subprocess.CalledProcessError:
@@ -431,11 +432,10 @@ def execute(store, api, args, *, backend=None):
                         or canonical_file(approved) != approved_raw
                         or canonical_file(run_args.health_profile) != profile_raw):
                     raise ValueError("Changed project approval.")
-                observation = backend.execute_project(plan, target)
+            observation = backend.execute(api, workspace, run_args, plan=plan)
+            if project:
                 observation.update(approval_sha256=approval_hash, **store.state["binding"])
                 write_new(receipt_path, json_bytes(observation))
-            else:
-                backend.execute(api, workspace, run_args)
         finally:
             backend.revoke()
         store.check_inputs()
@@ -446,11 +446,11 @@ def execute(store, api, args, *, backend=None):
             raise ValueError("Operator approval or inputs changed during runtime.")
         if project:
             result = classify_project(read(receipt_path), observation, approval)
-            write_new(target / "deployment_result.json", json_bytes(result))
+            published = result
         else:
             receipt, published = validate_receipt(store, workspace, receipt_path, profile_hash, args.image_digest)
             result = classify(receipt)
-            write_new(target / "deployment_result.json", json_bytes(published))
+        write_new(target / "deployment_result.json", json_bytes(published))
         _record_runtime(store, target, receipt_path, result)
     except (Exception, KeyboardInterrupt):
         # Unknown deployment state or failed revocation never triggers retry.

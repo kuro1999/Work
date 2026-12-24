@@ -50,60 +50,34 @@ def run_designer(workspace: Path, prompt=DESIGN_PROMPT, *, timeout=None):
     subprocess.run(command, cwd=workspace, stdout=sys.stderr, check=True, timeout=timeout)
 
 
-def run_operator_workflow(workspace: Path, args=None, *, review=False, quiet=False):
-    command = [
-        sys.executable,
-        str(ROOT / "environment_pipeline" / "operator_workflow.py"),
-        "--workspace",
-        str(workspace),
-    ]
+def _operator_command(script, workspace, args, options):
+    command = [sys.executable, str(ROOT / "environment_pipeline" / script), "--workspace", str(workspace)]
+    for name in options:
+        value = getattr(args, name, None)
+        if value is not None:
+            command.extend(["--" + name.replace("_", "-"), str(value)])
+    return command
 
+
+def run_operator_workflow(workspace: Path, args=None, *, review=False, quiet=False):
+    command = _operator_command("operator_workflow.py", workspace, args, (
+        "decision", "decision_file", "operator_result", "collect_readiness", "receipt_file", "health_profile",
+    ))
     if review or (args is not None and args.review):
         command.append("--review")
-
     if args is not None:
-        for name in (
-            "decision",
-            "decision_file",
-            "operator_result",
-            "collect_readiness",
-            "receipt_file",
-            "health_profile",
-        ):
-            value = getattr(args, name)
-            if value is not None:
-                command.extend(["--" + name.replace("_", "-"), str(value)])
-
         for image in args.operator_reviewed_image:
             command.extend(["--operator-reviewed-image", image])
-
-    subprocess.run(
-        command,
-        check=True,
-        stdout=subprocess.DEVNULL if quiet else None,
-    )
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL if quiet else None)
 
 
 def run_supervised_setup(workspace: Path, args):
-    command = [
-        sys.executable,
-        str(ROOT / "environment_pipeline" / "supervised_setup.py"),
-        "--workspace", str(workspace),
-        "--approved-compose", str(args.approved_compose),
-        "--image-digest", args.image_digest,
-        "--health-profile", str(args.health_profile),
-        "--receipt-file", str(args.receipt_file),
-    ]
-    if getattr(args, "image_evidence", None):
-        command.extend(["--image-evidence", str(args.image_evidence)])
-    if getattr(args, "experiment_approval", None):
-        command.extend(["--experiment-approval", str(args.experiment_approval)])
-    if getattr(args, "bounded_resources", False):
-        command.append("--bounded-resources")
-    if args.keep_running:
-        command.append("--keep-running")
-    if args.docker_sudo:
-        command.append("--docker-sudo")
+    command = _operator_command("supervised_setup.py", workspace, args, (
+        "approved_compose", "image_digest", "health_profile", "receipt_file", "image_evidence", "experiment_approval",
+    ))
+    for flag in ("bounded_resources", "keep_running", "docker_sudo"):
+        if getattr(args, flag, False):
+            command.append("--" + flag.replace("_", "-"))
     subprocess.run(command, check=True)
 
 
