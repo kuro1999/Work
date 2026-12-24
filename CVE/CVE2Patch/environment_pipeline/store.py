@@ -9,8 +9,7 @@ import subprocess
 import tempfile
 
 from .artifacts import canonical_file, digest, exists, json_bytes, unique_json, write_new
-from .design_hypothesis import catalog
-from .demo_policy import OFFLINE_POLICY
+from .demo_policy import OFFLINE_POLICY, catalog
 from .image_inspector import validate_bundle
 
 SCHEMA = "supervised_demo_experiment_v1"

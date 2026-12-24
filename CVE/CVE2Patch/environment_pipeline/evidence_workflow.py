@@ -66,7 +66,8 @@ class EvidenceWorkflow:
             raise ValueError("Noncanonical pipeline directory.")
         self.history.mkdir(mode=0o700, exist_ok=False)
         def public(item, checksum):
-            return {"metadata": item["metadata"], "bundle_sha256": checksum,
+            return {**({"project_settings": item["project_settings"]} if "project_settings" in item else {}),
+                    "metadata": item["metadata"], "bundle_sha256": checksum,
                     "approved_user": item["approved_user"],
                     "allow_writable_rootfs": item["allow_writable_rootfs"],
                     "preauthorized_request_types": item["allowed"]}

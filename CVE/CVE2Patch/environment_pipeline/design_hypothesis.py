@@ -1,31 +1,13 @@
 """Versioned design hypothesis: declarations, never execution authorizations."""
 import json
 import re
-from pathlib import Path
 
 from .artifacts import digest, small_regular, unique_json
-from .demo_policy import finding, PROJECT_FIELDS
+from .demo_policy import catalog, finding
 
-CATALOG = Path(__file__).with_name("project_capabilities.json")
 FIELDS = {"schema_version", "state", "evidence_refs", "assumptions",
           "runtime_uncertainties", "expected_readiness", "required_resources", "runtime_validation"}
 REFS = {"image_metadata", "inspect_users", "inspect_entrypoint", "prior_runtime"}
-
-
-def catalog():
-    raw = small_regular(CATALOG)
-    data = unique_json(raw)
-    if (not isinstance(data, dict) or set(data) != {"schema_version", "catalog_id", "capabilities"}
-            or type(data["schema_version"]) is not int or data["schema_version"] != 1
-            or data["catalog_id"] != "maintained_project_capabilities_v1"
-            or not isinstance(data["capabilities"], dict)
-            or any(v not in ("evidence_bound", "allowed", "operator_approved",
-                              "not_supported", "forbidden") for v in data["capabilities"].values())):
-        raise ValueError("Invalid trusted capabilities catalog.")
-    if any(data["capabilities"].get(key) != "allowed"
-           for key in ("dependent_service", *PROJECT_FIELDS.values())):
-        raise ValueError("Project catalog differs from the service policy.")
-    return data, digest(raw)
 
 
 def string_list(value):

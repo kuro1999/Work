@@ -29,9 +29,8 @@ from .store import (
 from .evidence_workflow import collection_digest, evidence_key
 from .compose_review import PIPELINE_REL, UniqueLoader, local_port
 from .demo_policy import (
-    BUDGETS, MAX_PROJECT_SERVICES, OFFLINE_POLICY, REVIEW_SUCCESS, L1_RESOURCE_LIMITS, parse_image,
+    BUDGETS, MAX_PROJECT_SERVICES, OFFLINE_POLICY, REVIEW_SUCCESS, L1_RESOURCE_LIMITS, catalog,
 )
-from .design_hypothesis import catalog
 from .artifacts import canonical_file, digest, exists, json_bytes, unique_json, write_new
 from .repair_loop import verify_review
 
@@ -46,17 +45,17 @@ def create(path, args):
         raise ValueError("Start requires a new private experiment directory.")
     raw = external(args.image_evidence)
     bundle = validate_bundle(unique_json(raw))
-    image = bundle["metadata"]["image"]
     extra = [external(p) for p in getattr(args, "additional_image_evidence", None) or []]
     items = [bundle, *(validate_bundle(unique_json(r)) for r in extra)]
     images = [b["metadata"]["image"] for b in items]
     if (images != args.operator_reviewed_image or len(set(images)) != len(images) or len(images) > MAX_PROJECT_SERVICES
             or len({b["metadata"]["architecture"] for b in items}) != 1
-            or any(b["approved_user"] is None or b["metadata"]["volumes"] for b in items)):
+            or any(b["approved_user"] is None or (b["metadata"]["volumes"] and "project_settings" not in b)
+                   for b in items)):
         raise ValueError("Expected distinct approved native demo images in evidence order, each with a reviewed account.")
-    _, tag, pinned = parse_image(image)
-    if not pinned and tag != args.release:
-        raise ValueError("Release must match explicitly reviewed image tag.")
+    from .prepare_environment_input import RELEASE
+    if not RELEASE.fullmatch(args.release or "") or args.release.lower() == "latest":
+        raise ValueError("Expected an explicit application version.")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+", args.product or ""):
         raise ValueError("Expected vendor:product.")
     budgets = {key: getattr(args, attr) for attr, key in BUDGET_OPTIONS.items()}
@@ -229,7 +228,7 @@ def design(store, api, *, revoke=revoke_sudo):
                                max_evidence_requests=store.remaining("evidence_requests"))
         prior_prompt += (f"\nProgetto mantenuto, massimo {MAX_PROJECT_SERVICES} servizi. Immagine pubblica obbligatoria: "
                          + store.config["images"][0] + ". Dichiara dependent_service per più servizi, "
-                         "temporary_storage per tmpfs, project_volume per /data, application_configuration "
+                         "temporary_storage per tmpfs, project_volume per volumes, application_configuration "
                          "per environment. Usa le chiavi pubblicate per i riferimenti agli approfondimenti.")
         options = {"designer": session, "on_attempt": reserve_attempt,
                    "previous_kinds": store.state["published_evidence"], "prior_runtime": previous is not None,
@@ -325,7 +324,7 @@ def _prepare_approval(store, args) -> _ApprovedInputs:
     # input. Every plan is regenerated from the reviewed inputs.
     from .project_runtime import prepare
     profile = unique_json(profile_raw)
-    plan = (*prepare(approved_raw, bundles, pins, profile), profile)
+    plan = (*prepare(approved_raw, bundles, pins, profile, release=store.config["release"]), profile)
     return _ApprovedInputs(workspace, target, approved_raw, profile_raw, pins, plan)
 
 
@@ -406,7 +405,7 @@ def main(argv=None):
     actions.add_argument("--supervised-setup", action="store_true", help="Approve current reviewed candidate, then run once.")
     actions.add_argument("--reject", action="store_true", help="Record independent rejection and stop.")
     p.add_argument("--product")
-    p.add_argument("--release")
+    p.add_argument("--release", help="Exact expected application version, independent of the image tag.")
     p.add_argument("--image-evidence", type=Path)
     p.add_argument("--additional-image-evidence", type=Path, action="append")
     p.add_argument("--additional-image-digest", action="append")

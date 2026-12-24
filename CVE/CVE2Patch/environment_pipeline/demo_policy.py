@@ -4,6 +4,11 @@ This is a deliberately bounded compatibility policy, not a safety certificate.
 No application release is selected here; operator approval is always required.
 """
 import re
+from pathlib import Path
+
+from .artifacts import digest, small_regular, unique_json
+
+CATALOG = Path(__file__).with_name("project_capabilities.json")
 
 POLICY_ID = "supervised_demo_v2"
 OFFLINE_POLICY = "maintained_project_offline_v1"
@@ -15,18 +20,6 @@ MAX_PROJECT_SERVICES = 5
 BUDGETS = {"evidence_requests": 3, "structural_attempts": 3,
            "runtime_attempts": 3, "agent_sessions": 10}
 L1_RESOURCE_LIMITS = {"mem_limit": 512 * 1024 * 1024, "cpus": 1.0, "pids_limit": 128}
-REPOSITORIES = {
-    "redis": "docker.io/library/redis",
-    "library/redis": "docker.io/library/redis",
-    "docker.io/library/redis": "docker.io/library/redis",
-    "httpd": "docker.io/library/httpd",
-    "library/httpd": "docker.io/library/httpd",
-    "docker.io/library/httpd": "docker.io/library/httpd",
-    "grafana/grafana": "docker.io/grafana/grafana",
-    "docker.io/grafana/grafana": "docker.io/grafana/grafana",
-    "grafana/grafana-oss": "docker.io/grafana/grafana-oss",
-    "docker.io/grafana/grafana-oss": "docker.io/grafana/grafana-oss",
-}
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 BASE_FIELDS = {"image", "ports", "privileged", "cap_drop", "security_opt", "restart", "read_only"}
 PROFILE_FIELDS = {"user", "command", "tmpfs"}
@@ -63,9 +56,13 @@ def parse_image(value, *, pinned=False):
                 or version.lower() == "latest"):
             raise ValueError("Expected a pinned reference or explicit non-latest release.")
         is_digest = False
-    if repo not in REPOSITORIES:
+    if "/" not in repo:
+        repo = "library/" + repo
+    if not repo.startswith("docker.io/"):
+        repo = "docker.io/" + repo
+    if repo not in catalog()[0]["repositories"]:
         raise ValueError("Image repository not supported by this demo runner.")
-    return REPOSITORIES[repo], version, is_digest
+    return repo, version, is_digest
 
 
 
@@ -138,7 +135,7 @@ def assess_demo(config, approved_images, local_port, *, image_evidence=None, int
                            image_evidence=image_evidence, internal=internal)
 
 
-def _assess_service(name, service, approved_images, local_port, *, image_evidence, internal):
+def _assess_service(name, service, approved_images, local_port, *, image_evidence, internal, project=False):
     """Validate common fields after the caller has checked the document and service shape."""
     findings = []
     normalized = {"services": {}}
@@ -173,8 +170,8 @@ def _assess_service(name, service, approved_images, local_port, *, image_evidenc
         add("read_only_type", "read_only must be a boolean; preserve needed protection.", retryable=True, location="service")
     if image_evidence is not None:
         m = image_evidence["metadata"]
-        if image != m["image"] or m["volumes"]:
-            add("image_evidence_mismatch", "Image evidence must match the candidate exactly and declare no implicit volumes.")
+        if image != m["image"] or (not project and (m["volumes"] or "project_settings" in image_evidence)):
+            add("image_evidence_mismatch", "Image evidence must match the candidate exactly and cover every image volume.")
         approved_user = image_evidence["approved_user"]
         if approved_user is None:
             add("operator_user_required", "A verified non-root account must be independently approved.")
@@ -268,10 +265,59 @@ OFFLINE_CONTRACT = (
     "essere raggiungibile dall'applicazione tramite depends_on. Per ogni servizio "
     "usa image, user numerico approvato, read_only true (false solo se autorizzato), "
     "cap_drop [ALL], security_opt [no-new-privileges:true], restart 'no'. "
+    "Se presente, project_settings impone environment con tutte le coppie indicate "
+    "e volumes con i percorsi indicati (ometti volumes se vuoto). Gli host devono "
+    "essere nomi di dipendenze dirette. Usa tutte le immagini fornite. "
     "Opzionali solo se necessari: environment con TZ=UTC o Etc/UTC e LANG=C o C.UTF-8, "
-    f"tmpfs {PROJECT_TMPFS}, volumes ['/data'] "
+    f"tmpfs {PROJECT_TMPFS}, senza project_settings anche volumes ['/data'] "
     "(volume effimero di progetto). Niente altri campi. Se manca un'immagine necessaria, segnala il limite."
 )
+
+
+def catalog():
+    raw = small_regular(CATALOG)
+    data = unique_json(raw)
+    if (not isinstance(data, dict) or set(data) != {"schema_version", "catalog_id", "capabilities", "repositories"}
+            or type(data["schema_version"]) is not int or data["schema_version"] != 1
+            or data["catalog_id"] != "maintained_project_capabilities_v1"
+            or not isinstance(data["capabilities"], dict)
+            or any(v not in ("evidence_bound", "allowed", "operator_approved",
+                              "not_supported", "forbidden") for v in data["capabilities"].values())):
+        raise ValueError("Invalid trusted capabilities catalog.")
+    repos = data["repositories"]
+    if (not isinstance(repos, list) or not repos or
+            any(not isinstance(r, str) or not re.fullmatch(
+                r"docker[.]io/[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_.-]*", r) for r in repos)
+            or len(set(repos)) != len(repos)):
+        raise ValueError("Invalid maintained demo repository catalog.")
+    if any(data["capabilities"].get(key) != "allowed"
+           for key in ("dependent_service", *PROJECT_FIELDS.values())):
+        raise ValueError("Project catalog differs from the service policy.")
+    return data, digest(raw)
+
+
+def validate_settings(settings, implicit):
+    """Only public dependency coordinates and ephemeral data directories."""
+    if not isinstance(settings, dict) or set(settings) != {"environment", "volumes"}:
+        raise ValueError("Expected project environment and volumes.")
+    env, paths = settings["environment"], settings["volumes"]
+    if not isinstance(env, dict) or len(env) > 16:
+        raise ValueError("Invalid dependency coordinates.")
+    for key, value in env.items():
+        if (not isinstance(key, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,48}_(HOST|PORT)", key)
+                or not isinstance(value, str)):
+            raise ValueError("Only public host and port settings are supported.")
+        if key.endswith("_HOST"):
+            if not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", value):
+                raise ValueError("Expected an internal service name.")
+        elif (key[:-4] + "HOST" not in env or not re.fullmatch(r"[1-9][0-9]{0,4}", value)
+              or int(value) > 65535):
+            raise ValueError("Expected a dependency port with matching host.")
+    if (not isinstance(paths, list) or len(paths) > 4
+            or any(not isinstance(p, str) or not re.fullmatch(
+                r"/(?:data|var/lib/[a-z0-9][a-z0-9_-]{0,62})", p) for p in paths)
+            or len(set(paths)) != len(paths) or not set(implicit) <= set(paths)):
+        raise ValueError("Expected distinct approved data paths covering all image volumes.")
 
 
 def assess_project(config, evidence, local_port):
@@ -285,6 +331,7 @@ def assess_project(config, evidence, local_port):
     if len(services) > MAX_PROJECT_SERVICES:
         return [finding("service_limit", "This demo supports at most five services.")]
     graph, public, findings = {}, [], []
+    used_images = set()
     for name, service in services.items():
         if (not isinstance(name, str) or not SERVICE_NAME.fullmatch(name)
                 or not isinstance(service, dict) or not all(isinstance(k, str) for k in service)):
@@ -297,24 +344,38 @@ def assess_project(config, evidence, local_port):
         fields = dict(service)
         fields.pop("depends_on", None)
         env = fields.pop("environment", {})
-        if (not isinstance(env, dict) or any(k not in PROJECT_ENV or not isinstance(v, str)
-                or v not in PROJECT_ENV[k] for k, v in env.items())):
-            findings.append(finding("configuration_invalid", "Unsupported literal environment.", location=name))
         if fields.pop("tmpfs", PROJECT_TMPFS) != PROJECT_TMPFS:
             findings.append(finding("tmpfs_invalid", "Use the bounded temporary directory.", location=name))
-        if fields.pop("volumes", ["/data"]) != ["/data"]:
-            findings.append(finding("volume_invalid", "Only ephemeral /data storage.", forbidden=True, location=name))
         if "ports" in fields:
             public.append(name)
         image = fields.get("image")
         if not isinstance(image, str) or image not in evidence:
             findings.append(finding("image_not_reviewed", "Missing independent image evidence.", location=name))
             continue
+        used_images.add(image)
+        item = evidence[image]
+        settings = item.get("project_settings")
+        if settings is not None:
+            validate_settings(settings, item["metadata"]["volumes"])
+        elif item["metadata"]["volumes"]:
+            findings.append(finding("volume_invalid", "Missing operator volume approval.", location=name))
+        required = settings["environment"] if settings else {}
+        if (not isinstance(env, dict) or any(env.get(k) != v for k, v in required.items())
+                or any(k not in required and (k not in PROJECT_ENV or not isinstance(v, str)
+                       or v not in PROJECT_ENV[k]) for k, v in env.items())
+                or any(v not in deps for k, v in required.items() if k.endswith("_HOST"))):
+            findings.append(finding("configuration_invalid", "Use approved direct dependencies.", location=name))
+        paths = fields.pop("volumes", [])
+        allowed_paths = (settings["volumes"],) if settings else ([], ["/data"])
+        if paths not in allowed_paths:
+            findings.append(finding("volume_invalid", "Use only approved ephemeral data paths.", forbidden=True, location=name))
         issues, _, _ = _assess_service(name, fields, [image], local_port,
-                                       image_evidence=evidence[image], internal="ports" not in fields)
+                                       image_evidence=item, project=True, internal="ports" not in fields)
         findings.extend({**issue, "location": name} for issue in issues)
         if "command" in fields:
             findings.append(finding("unsupported_override", "Keep image defaults.", location=name))
+    if used_images != set(evidence):
+        findings.append(finding("unused_image", "Include every reviewed project image.", retryable=True))
     try:
         TopologicalSorter(graph).prepare()
     except CycleError:

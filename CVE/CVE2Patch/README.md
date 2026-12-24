@@ -217,3 +217,33 @@ La modalità manuale `--workspace --supervised-setup` conserva il profilo HTTPD 
 I vecchi esperimenti restano legati alle impronte della loro revisione. Per consultarli usare il checkout originale e il relativo catalogo. Per la nuova versione scegliere directory nuove. Non modificare i registri esistenti per migrare i dati.
 
 Eseguire `python3 -B -m unittest discover -s tests` per la suite simulata. Prima del benchmark verificare sulla VM le due topologie con Docker e OpenCode reali.
+
+### Contratto di validazione per demo mantenute
+
+- Il catalogo contiene i repository ammessi in forma canonica. L'operatore verifica separatamente che la release sia mantenuta. Ogni immagine fornita deve comparire nel progetto. Anche quando il tag contiene una variante della distribuzione, `--release` indica la versione applicativa esatta che il profilo deve verificare. Il digest resta associato all'immagine ispezionata.
+- Per configurare un'immagine, passare all'inspector `--project-settings FILE.json`. Il bundle v3 lega le impostazioni alla singola immagine. I bundle precedenti continuano a funzionare con i vincoli originari. Le impostazioni sono pubbliche per il designer. Non inserire segreti.
+- Esempio di impostazioni dell'applicazione per una dipendenza diretta chiamata `cache` se l'immagine supporta queste variabili.
+
+```json
+{"environment":{"CACHE_HOST":"cache","CACHE_PORT":"6379"},"volumes":[]}
+```
+
+- Sono ammessi nomi di servizio interni per le chiavi con suffisso `_HOST` e porte decimali in stringa per le corrispondenti `_PORT`. Restano disponibili le opzioni TZ e LANG già previste. Impostazioni e destinazioni approvate devono comparire nel candidato.
+- Per un servizio con dati effimeri un esempio è `{"environment":{},"volumes":["/data"]}`. Sono ammessi fino a quattro percorsi distinti tra `/data` e `/var/lib/<nome>` con nome semplice. Vanno inclusi tutti i volumi dichiarati dall'immagine. Il runtime genera volumi dedicati e verifica nomi, destinazioni e modalità di scrittura.
+- In un progetto multi-servizio, il profilo indipendente deve associare ogni dipendenza interna a un campo di salute distinto esposto dall'applicazione. Esempio per una demo che restituisce realmente questi dati sulla porta pubblicata.
+
+```json
+{
+  "attempts": 12,
+  "readiness": [{
+    "kind": "http", "port": 8080, "path": "/health", "status": 200,
+    "json_fields": {"version": "1.0", "cache_status": "ok"},
+    "dependencies": {"cache": "cache_status"}
+  }],
+  "versions": []
+}
+```
+
+Il campo deve riferirsi alla dipendenza effettiva e riportare esattamente il valore concordato tra `ok`, `healthy`, `ready`, `up`, `connected`. Il controllo HTTP richiede una risposta 2xx. Un controllo Docker negativo impedisce il successo. In assenza di controllo Docker la dipendenza può risultare `application_verified` tramite il campo applicativo. Un campo statico sarebbe una prova inadeguata. Verificare che il campo cambi quando viene meno la dipendenza in una demo controllata. Le applicazioni prive di un segnale compatibile restano fuori da questa modalità.
+
+La suite include un test HTTP locale con due servizi temporanei e un controllo negativo. Dopo la patch ripetere su VM la demo singola e una demo multi-servizio con dipendenza reale. Verificare ricevuta, versione, stato di ogni servizio e rimozione delle risorse di progetto prima di chiudere la validazione.

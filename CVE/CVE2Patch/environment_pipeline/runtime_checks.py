@@ -115,10 +115,12 @@ def matching_storage(host, mounts, expected, project):
     for mount in mounts:
         if mount.get("Type") == "tmpfs" and mount.get("Destination") == "/tmp" and tmp:
             continue
-        if mount.get("Type") != "volume" or mount.get("Destination") != "/data" or mount.get("RW") is not True:
+        if mount.get("Type") != "volume" or not isinstance(mount.get("Destination"), str) or mount.get("RW") is not True:
             return False
-        volumes.append(mount.get("Name"))
-    return volumes == [project + "_" + v.split(":")[0] for v in expected.get("volumes", [])]
+        volumes.append((mount.get("Name"), mount["Destination"]))
+    wanted = [(project + "_" + label, path) for label, path in
+              (v.split(":", 1) for v in expected.get("volumes", []))]
+    return len(volumes) == len(wanted) and set(volumes) == set(wanted)
 
 
 def verify_container(call, compose, service, runtime, expected_id, project, *, image_metadata=None, records=None):

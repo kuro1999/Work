@@ -105,7 +105,7 @@ class ExperimentTests(unittest.TestCase):
     def initial(self, actions=None, **options):
         self.actions = list(actions if actions is not None else [(candidate(), hypothesis())])
         args = SimpleNamespace(image_evidence=self.bundle, operator_reviewed_image=[IMAGE],
-                               product="redis:redis", release="example", max_attempts=3,
+                               product="redis:redis", release="8.12.2", max_attempts=3,
                                max_evidence_requests=3, max_runtime_attempts=3, max_agent_sessions=10)
         for k, v in options.items():
             setattr(args, k, v)
@@ -273,12 +273,18 @@ class ExperimentTests(unittest.TestCase):
                 prepare(yaml.safe_dump(self.project_case(**fields)[0]), [bundle()], [PIN],
                         json.loads(self.profile.read_text()))
 
+    def dependency_profile(self):
+        profile = json.loads(self.profile.read_text())
+        profile["readiness"] = [{"kind": "http", "port": 16379, "path": "/health",
+                                 "status": 200, "json_fields": {"database": "ok"},
+                                 "dependencies": {"db": "database"}}]
+        return profile
+
     def test_project_explicit_resource_plan(self):
         from environment_pipeline.project_runtime import prepare
         from environment_pipeline.demo_policy import PROJECT_TMPFS
         spec, _ = self.project_case(tmpfs=PROJECT_TMPFS, volumes=["/data"], environment={"TZ": "UTC"})
-        runtime, _, target = prepare(yaml.safe_dump(spec), [bundle()], [PIN],
-                                     json.loads(self.profile.read_text()))
+        runtime, _, target = prepare(yaml.safe_dump(spec), [bundle()], [PIN], self.dependency_profile())
         self.assertEqual(target, "app")
         db = runtime["services"]["db"]
         self.assertEqual(db["ports"], [])
@@ -288,6 +294,7 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(db["pids_limit"], 128)
 
     def start_project(self):
+        self.profile.write_bytes(json_bytes(self.dependency_profile()))
         spec, h = self.project_case()
         spec["services"]["db"]["image"] = IMAGE + "2"
         other = self.root / "other.json"
@@ -298,6 +305,13 @@ class ExperimentTests(unittest.TestCase):
                              operator_reviewed_image=[IMAGE, IMAGE + "2"])
         self.assertEqual(state["phase"], "awaiting_operator_approval")
         return other
+
+    def test_application_version_bound_before_runtime(self):
+        self.initial(release="8.12.3")
+        with self.assertRaisesRegex(ValueError, "exact application release"):
+            self.approve()
+        self.assertEqual(self.state()["used"]["runtime_attempts"], 0)
+        self.assertFalse(self.backend.calls)
 
     def test_project_modified_dependency(self):
         other = self.start_project()
@@ -342,7 +356,7 @@ class ExperimentTests(unittest.TestCase):
                 ports = {"6379/tcp": [{"HostIp": "127.0.0.1", "HostPort": "16379"}]}
                 state = {"Running": True}
                 if not app and mode != "missing":
-                    state["Health"] = {"Status": "healthy"}
+                    state["Health"] = {"Status": "unhealthy" if mode == "unhealthy" else "healthy"}
                 return json.dumps([{
                     "Image": ID if app or mode != "drift" else "bad", "State": state,
                     "Config": {"Labels": {"com.docker.compose.project": context["project"],
@@ -415,12 +429,19 @@ class ExperimentTests(unittest.TestCase):
         call, calls, context = self.simulated_transport("app", mode)
         def health(profile, compose):
             context["checked"] = True
-            return {"state": "failed", "attempts": 1} if mode == "retry" else self.healthy(profile, compose)
-        if mode == "retry":
+            if mode == "retry":
+                return {"state": "failed", "attempts": 1}
+            result = self.healthy(profile, compose)
+            result["checks"][0] = {"kind": "http", "port": 16379, "path": "/health",
+                                   "status": 200, "fields": {"database": "ok"}}
+            if mode == "incomplete":
+                result["checks"][0].pop("fields")
+            return result
+        if mode in ("retry", "unhealthy"):
             spec, h = self.project_case(environment={"TZ": "UTC"})
             spec["services"]["db"]["image"] = IMAGE + "2"
             self.actions = [(spec, h)]
-        state = self.approve_project(call, health, expected_revokes=2 if mode == "retry" else 1,
+        state = self.approve_project(call, health, expected_revokes=2 if mode in ("retry", "unhealthy") else 1,
                                      additional_image_digest=[PIN])
         self.assertTrue(context["down"])
         self.assertEqual(sum("up" in c for c in calls), 1)
@@ -441,9 +462,23 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(state["phase"], "runtime_validated")
         self.assertEqual(state["last_runtime"]["cleanup"], "removed")
 
-    def test_project_no_dependency_probe(self):
-        state = self.project_execution("missing")
-        self.assertEqual(state["reason"], "health_unverified")
+    def test_project_requires_functional_evidence_before_reservation(self):
+        original = self.profile.read_bytes()
+        self.start_project()
+        self.profile.write_bytes(original)
+        with self.assertRaisesRegex(ValueError, "Bind each dependency"):
+            self.approve(additional_image_digest=[PIN])
+        self.assertEqual(self.state()["used"]["runtime_attempts"], 0)
+
+    def test_project_missing_application_observation(self):
+        self.assertEqual(self.project_execution("incomplete")["reason"], "verification_failed")
+
+    def test_project_without_native_health_requires_application_evidence(self):
+        self.assertEqual(self.project_execution("missing")["phase"], "runtime_validated")
+
+    def test_project_unhealthy_dependency(self):
+        state = self.project_execution("unhealthy")
+        self.assertEqual(state["last_runtime"]["category"], "readiness_failed")
         self.assertEqual(state["last_runtime"]["service"], "db")
 
     def test_project_cleanup_failure_stops(self):

@@ -17,5 +17,11 @@
     "privileged_container": "forbidden",
     "arbitrary_command": "forbidden",
     "project_volume": "allowed"
-  }
+  },
+  "repositories": [
+    "docker.io/library/redis",
+    "docker.io/library/httpd",
+    "docker.io/grafana/grafana",
+    "docker.io/grafana/grafana-oss"
+  ]
 }

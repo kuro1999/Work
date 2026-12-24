@@ -19,7 +19,7 @@ if __name__ == "__main__" and not __package__:
     from _script import script_package
     __package__ = script_package()
 
-from .demo_policy import DIGEST, parse_image
+from .demo_policy import DIGEST, parse_image, validate_settings
 from .artifacts import digest, json_bytes, small_regular, unique_json, write_new
 
 SCHEMA = "technical_image_evidence_v1"
@@ -173,7 +173,7 @@ def entrypoint_paths(m):
     return []
 
 
-def collect(image, allowed, approved_account, allow_writable, call, *, allow_root_group=False):
+def collect(image, allowed, approved_account, allow_writable, call, *, allow_root_group=False, settings=None):
     """call is operator-side fixed Docker CLI transport; no shell or file paths from agent."""
     parse_image(image)
     allowed = set(allowed)
@@ -183,7 +183,9 @@ def collect(image, allowed, approved_account, allow_writable, call, *, allow_roo
         raise ValueError("Writable-rootfs approval requires an approved non-root account.")
     m = metadata_from_inspect(call("image", "inspect", image), image)
     evidence = {}
-    if allowed and m["volumes"]:
+    if settings is not None:
+        validate_settings(settings, m["volumes"])
+    elif allowed and m["volumes"]:
         raise ValueError("Image declares implicit volumes; no inspection container will be created.")
     if allowed:
         container = call("create", "--pull", "never", "--network", "none", "--read-only",
@@ -219,6 +221,9 @@ def collect(image, allowed, approved_account, allow_writable, call, *, allow_roo
         raise ValueError("Invalid group approval.")
     if allow_root_group:
         bundle.update(schema="technical_image_evidence_v2", allow_root_group=True)
+    if settings is not None:
+        bundle.update(schema="technical_image_evidence_v3", project_settings=settings,
+                      allow_root_group=allow_root_group)
     validate_bundle(bundle)
     return bundle
 
@@ -228,7 +233,12 @@ def validate_bundle(b):
         raise ValueError("Expected an evidence object.")
     fields = {"schema", "metadata", "allowed", "evidence", "approved_user", "allow_writable_rootfs"}
     group_approved = b.get("schema") == "technical_image_evidence_v2"
-    if group_approved:
+    if b.get("schema") == "technical_image_evidence_v3":
+        fields.update({"project_settings", "allow_root_group"})
+        group_approved = b.get("allow_root_group")
+        if type(group_approved) is not bool or not isinstance(b.get("project_settings"), dict):
+            raise ValueError("Missing explicit project settings.")
+    elif group_approved:
         fields.add("allow_root_group")
         if b.get("allow_root_group") is not True:
             raise ValueError("Missing explicit root group approval.")
@@ -241,6 +251,10 @@ def validate_bundle(b):
             or type(b["allow_writable_rootfs"]) is not bool):
         raise ValueError("Invalid operator evidence bundle.")
     validate_metadata(b["metadata"])
+    if "project_settings" in b:
+        validate_settings(b["project_settings"], b["metadata"]["volumes"])
+        if b["approved_user"] is None:
+            raise ValueError("Project settings require a verified account.")
     evidence = b["evidence"]
     users = []
     if "inspect_users" in evidence:
@@ -288,6 +302,8 @@ def main(argv=None):
     p.add_argument("--allow-writable-rootfs", action="store_true")
     p.add_argument("--allow-root-group", action="store_true",
                    help="Explicitly approve primary GID 0 for the selected non-root account.")
+    p.add_argument("--project-settings", type=Path,
+                   help="Operator JSON with public dependency coordinates and ephemeral data paths.")
     p.add_argument("--docker-sudo", action="store_true")
     args = p.parse_args(argv)
     if os.geteuid() == 0:
@@ -299,9 +315,14 @@ def main(argv=None):
         out = args.output.absolute()
         if out.exists() or out.is_symlink() or out.parent.resolve(strict=True) != out.parent:
             raise ValueError("Output must be a new canonical operator file.")
+        settings = None
+        if args.project_settings:
+            settings = unique_json(small_regular(args.project_settings))
+            if not isinstance(settings, dict):
+                raise ValueError("Expected project settings object.")
         bundle = collect(args.image, args.allow_evidence, args.approve_user,
                          args.allow_writable_rootfs, lambda *cmd: bounded_call(prefix, *cmd),
-                         allow_root_group=args.allow_root_group)
+                         allow_root_group=args.allow_root_group, settings=settings)
         raw = json_bytes(bundle)
         if len(raw) > 65536:
             raise ValueError("Evidence bundle exceeds review size limit.")
