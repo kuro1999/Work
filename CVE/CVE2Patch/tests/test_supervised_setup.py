@@ -5,7 +5,6 @@ import hashlib
 import io
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,12 +12,9 @@ import uuid
 
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "environment_pipeline"))
-
-import supervised_setup as setup
-from compose_review import PIPELINE_REL, bind_request
-from operator_workflow import workflow_status
+from environment_pipeline import supervised_setup as setup
+from environment_pipeline.compose_review import PIPELINE_REL, bind_request
+from environment_pipeline.operator_workflow import workflow_status
 
 DIGEST = "redis@sha256:" + "a" * 64
 IMAGE_ID = "sha256:" + "b" * 64

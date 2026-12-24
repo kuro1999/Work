@@ -5,11 +5,24 @@ bundle is loaded once and never published in full. An evidence request and a
 deployment request are mutually exclusive in an agent invocation.
 """
 import json
-from .image_inspector import KINDS, digest, json_bytes, write_new, validate_bundle, load_bundle
-from .repair_loop import canonical_file, exists
-from .compose_review import PIPELINE_REL, unique_json
+from .artifacts import canonical_file, digest, exists, json_bytes, unique_json, write_new
+from .image_inspector import KINDS, validate_bundle, load_bundle
+from .compose_review import PIPELINE_REL
 
 MAX_REQUESTS = 3
+
+
+def collection_digest(manifest):
+    """Keep the original file checksum for a single image."""
+    if len(manifest) == 1:
+        return next(iter(manifest.values()))
+    return digest(json_bytes(dict(sorted(manifest.items()))))
+
+
+def evidence_key(image, checksum, kind, multi):
+    if not multi:
+        return kind
+    return digest(json_bytes([image, checksum])) + "_" + kind
 
 
 class EvidenceWorkflow:
@@ -41,7 +54,7 @@ class EvidenceWorkflow:
             raise ValueError("Incompatible evidence platforms.")
         self.multi = len(self.images) > 1
         manifest = {name: pair[1] for name, pair in sorted(self.images.items())}
-        self.bundle_sha256 = digest(json_bytes(manifest)) if self.multi else bundle_sha256
+        self.bundle_sha256 = collection_digest(manifest)
         self.design = design
         self.pipeline = self.workspace / PIPELINE_REL
         self.generated = self.pipeline / "generated"
@@ -81,9 +94,7 @@ class EvidenceWorkflow:
             self.save(self.history / ("previous_" + kind + ".json"), record)
 
     def key(self, image, kind):
-        if not self.multi:
-            return kind
-        return digest(json_bytes([image, self.images[image][1]])) + "_" + kind
+        return evidence_key(image, self.images[image][1], kind, self.multi)
 
     def verify_archive(self):
         if self.history.resolve(strict=True) != self.history:

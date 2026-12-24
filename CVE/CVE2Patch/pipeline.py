@@ -112,8 +112,9 @@ def run_project_review(workspace, args, experiment=None):
     from environment_pipeline.compose_review import UniqueLoader, local_port, bind_request
     from environment_pipeline.demo_policy import OFFLINE_POLICY, assess_project, finding
     from environment_pipeline.evidence_workflow import EvidenceWorkflow, MAX_REQUESTS
-    from environment_pipeline.image_inspector import load_bundle, digest, write_new, json_bytes
-    from environment_pipeline.repair_loop import canonical_file, run_demo_cycle
+    from environment_pipeline.image_inspector import load_bundle
+    from environment_pipeline.artifacts import canonical_file, digest, write_new, json_bytes
+    from environment_pipeline.repair_loop import run_demo_cycle
 
     paths = [args.image_evidence, *(args.additional_image_evidence or [])]
     from environment_pipeline.design_hypothesis import hypothesis_prompt, validate_hypothesis
@@ -228,7 +229,7 @@ def run_demo_design_flow(workspace: Path, args, *, experiment=None):
                 command.extend(["--hypothesis-ref", ref])
         subprocess.run(command, check=True)
         if bundle is not None:
-            from environment_pipeline.repair_loop import canonical_file
+            from environment_pipeline.artifacts import canonical_file
             result = json.loads(canonical_file(pipeline / "review_result.json"))
             if result.get("image_evidence_sha256") != bundle_hash:
                 raise ValueError("La review non è legata al bundle tecnico.")

@@ -8,7 +8,6 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
 import uuid
 
 import yaml
@@ -18,9 +17,9 @@ from environment_pipeline import experiment_workflow as exp
 from environment_pipeline.design_hypothesis import validate_hypothesis
 from environment_pipeline.image_inspector import json_bytes, digest
 from environment_pipeline.compose_review import PIPELINE_REL, READY_SCOPE
-from test_technical_evidence import bundle, candidate, image_record, IMAGE, PIN, ID, CID
-import supervised_setup as setup
-from operator_workflow import publish_supervised_result
+from tests.fixtures import bundle, candidate, image_record, IMAGE, PIN, ID, CID
+from environment_pipeline import supervised_setup as setup
+from environment_pipeline.operator_workflow import publish_supervised_result
 
 
 def hypothesis(refs=None, resources=None):

@@ -11,10 +11,15 @@ import uuid
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from launcher_support import LabError, ensure_image, reviewed_builds, build_image, reviewed_mount, reviewed_runtime_options
+if __name__ == "__main__" and not __package__:
+    # Preserve the script entry point when invoked from outside the repository.
+    sys.path[0] = str(Path(__file__).resolve().parents[1])
+    __package__ = "lab"
 
-from health_checks import check_health, validate_profiles, validate_bindings
-from common import run, write_json
+from .launcher_support import LabError, ensure_image, reviewed_builds, build_image, reviewed_mount, reviewed_runtime_options
+
+from .health_checks import check_health, validate_profiles, validate_bindings
+from .common import run, write_json
 
 HERE = Path(__file__).resolve().parent
 CONFIG = json.loads((HERE / "lab_config.json").read_text())

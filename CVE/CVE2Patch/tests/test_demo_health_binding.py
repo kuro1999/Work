@@ -1,13 +1,8 @@
 """Offline tests of the explicit demo-to-reference probe binding."""
-from pathlib import Path
-import sys
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "environment_pipeline"))
-
-from compose_review import review_health_profile
-from demo_policy import bind_demo_probe
+from environment_pipeline.compose_review import review_health_profile
+from environment_pipeline.demo_policy import bind_demo_probe
 
 IMAGE = "docker.io/library/httpd:2.4.72"
 HTTP_PROFILE = {

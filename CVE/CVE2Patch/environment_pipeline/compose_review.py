@@ -6,13 +6,20 @@ network, determine a vulnerable release, or authorize deployment.
 """
 
 import argparse
-import hashlib
 import json
 import re
 import sys
 from pathlib import Path
 
 import yaml
+
+
+if __name__ == "__main__" and not __package__:
+    from _script import script_package
+    __package__ = script_package()
+
+
+from .artifacts import digest, small_regular, unique_json
 
 
 class UniqueLoader(yaml.SafeLoader):
@@ -48,15 +55,6 @@ PIPELINE_REL = Path("CVE/CVE2Patch/environment_pipeline")
 READY_SCOPE = "non_invasive_local_application_readiness_only"
 
 
-def small_regular(path):
-    if not path.is_file() or path.is_symlink() or path.stat().st_size > 65536:
-        raise ValueError("Expected a regular non-symlink file up to 64 KiB.")
-    data = path.read_bytes()
-    if not data or len(data) > 65536:
-        raise ValueError("File length outside the review limit.")
-    return data
-
-
 def local_port(value):
     """Normalize only literal, single, loopback TCP port mappings."""
     if isinstance(value, str):
@@ -90,7 +88,7 @@ def local_port(value):
 
 def review(config, operator_reviewed_images=(), *, supervised=False, image_evidence=None):
     if supervised:
-        from demo_policy import assess_demo
+        from .demo_policy import assess_demo
         findings, normalized, _ = assess_demo(config, operator_reviewed_images, local_port, image_evidence=image_evidence)
         return findings, normalized
     findings = []
@@ -225,9 +223,8 @@ def review_health_profile(profile, normalized, *, demo_image=None):
         raise ValueError(
             "Existing lab/health_checks.py or launcher_support.py not found."
         )
-    sys.path.insert(0, str(lab))
-    from health_checks import validate_profiles, validate_bindings, VERSION_PROBES
-    from launcher_support import LabError
+    from lab.health_checks import validate_profiles, validate_bindings, VERSION_PROBES
+    from lab.launcher_support import LabError
 
     try:
         if not isinstance(profile, dict) or set(profile) - {
@@ -241,10 +238,7 @@ def review_health_profile(profile, normalized, *, demo_image=None):
         validate_profiles({"review": {}}, {"review": profile}, {})
         bindings = normalized
         if demo_image is not None:
-            try:
-                from .demo_policy import bind_demo_probe
-            except ImportError:
-                from demo_policy import bind_demo_probe
+            from .demo_policy import bind_demo_probe
             services = normalized["services"]
             if len(services) != 1:
                 raise ValueError("Expected one reviewed demo service.")
@@ -258,18 +252,6 @@ def review_health_profile(profile, normalized, *, demo_image=None):
     except (LabError, ValueError, KeyError, TypeError):
         return "review_required"
     return "schema_and_bindings_ok"
-
-
-def unique_json(raw):
-    def pairs(items):
-        value = {}
-        for key, item in items:
-            if key in value:
-                raise ValueError("Duplicate JSON key.")
-            value[key] = item
-        return value
-
-    return json.loads(raw, object_pairs_hook=pairs)
 
 
 def bind_request(candidate, request_path, candidate_hash):
@@ -316,7 +298,7 @@ def bind_request(candidate, request_path, candidate_hash):
         raise ValueError("Request schema or candidate hash mismatch.")
     return root, {
         "request_id": req["request_id"],
-        "request_sha256": hashlib.sha256(raw).hexdigest(),
+        "request_sha256": digest(raw),
         "candidate_sha256": candidate_hash,
     }
 
@@ -450,7 +432,7 @@ def summarize_operator_result(path, root, binding):
         **binding,
         "validation_scope": READY_SCOPE,
         "source": "operator_supplied_result",
-        "source_sha256": hashlib.sha256(raw).hexdigest(),
+        "source_sha256": digest(raw),
         "verification": "request_and_candidate_hashes_match; reported outcome not independently repeated",
         "health": {
             "state": state,
@@ -520,8 +502,8 @@ def main(argv=None, *, emit=True):
         if args.image_evidence:
             if not args.supervised_policy or not args.request:
                 raise ValueError("Technical evidence requires a bound supervised review.")
-            from image_inspector import load_bundle
-            evidence_root, _ = bind_request(args.candidate, args.request, hashlib.sha256(raw).hexdigest())
+            from .image_inspector import load_bundle
+            evidence_root, _ = bind_request(args.candidate, args.request, digest(raw))
             image_evidence, image_evidence_sha256 = load_bundle(args.image_evidence, evidence_root)
             if args.operator_reviewed_image != [image_evidence["metadata"]["image"]]:
                 raise ValueError("The exact single reviewed image must match the evidence bundle.")
@@ -530,7 +512,7 @@ def main(argv=None, *, emit=True):
         except (yaml.YAMLError, ValueError, RecursionError):
             if not args.supervised_policy:
                 raise
-            from demo_policy import finding
+            from .demo_policy import finding
             findings = [finding("invalid_yaml", "Compose YAML is invalid; correct syntax without weakening protections.", retryable=True)]
             normalized = {"services": {}}
         else:
@@ -540,7 +522,7 @@ def main(argv=None, *, emit=True):
         if args.require_hypothesis:
             if image_evidence is None:
                 raise ValueError("Hypothesis review requires independent image evidence.")
-            from design_hypothesis import validate_hypothesis
+            from .design_hypothesis import validate_hypothesis
             extra, hypothesis_hash, catalog_hash = validate_hypothesis(
                 args.candidate.absolute().parent / "design_hypothesis.json", args.hypothesis_ref, image_evidence)
             findings.extend(extra)
@@ -558,10 +540,10 @@ def main(argv=None, *, emit=True):
                               if args.supervised_policy else None)
                 profile_result = review_health_profile(profile, normalized, demo_image=demo_image)
                 if args.supervised_policy and profile_result != "schema_and_bindings_ok":
-                    from demo_policy import finding
+                    from .demo_policy import finding
                     findings.append(finding("health_profile_review", "Independent health profile schema or bindings require operator review."))
         result = {
-            "candidate_sha256": hashlib.sha256(raw).hexdigest(),
+            "candidate_sha256": digest(raw),
             "structural_review": (
                 "findings" if findings else "no_findings_in_checked_subset"
             ),
@@ -572,7 +554,7 @@ def main(argv=None, *, emit=True):
             "limitations": "Offline subset review, not proof of safety, support, or runtime behavior.",
         }
         if args.supervised_policy:
-            from demo_policy import POLICY_ID
+            from .demo_policy import POLICY_ID
             result["review_policy"] = POLICY_ID
             if image_evidence_sha256 is not None:
                 result["image_evidence_sha256"] = image_evidence_sha256

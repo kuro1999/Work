@@ -2,7 +2,10 @@
 
 import json
 import subprocess
-from launcher_support import LabError
+if __package__:
+    from .launcher_support import LabError
+else:  # Existing standalone Lab scripts.
+    from launcher_support import LabError
 
 
 def run(*args, capture=False, check=True, timeout=None, merge_stderr=False, close_stdin=False):

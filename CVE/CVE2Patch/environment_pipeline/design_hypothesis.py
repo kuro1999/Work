@@ -1,14 +1,9 @@
 """Versioned design hypothesis: declarations, never execution authorizations."""
-import hashlib
 import json
 from pathlib import Path
 
-try:
-    from .compose_review import small_regular, unique_json
-    from .demo_policy import finding, PROJECT_CAPABILITIES
-except ImportError:
-    from compose_review import small_regular, unique_json
-    from demo_policy import finding, PROJECT_CAPABILITIES
+from .artifacts import digest, small_regular, unique_json
+from .demo_policy import finding, PROJECT_CAPABILITIES
 
 CATALOG = Path(__file__).with_name("capabilities_catalog.json")
 FIELDS = {"schema_version", "state", "evidence_refs", "assumptions",
@@ -16,7 +11,7 @@ FIELDS = {"schema_version", "state", "evidence_refs", "assumptions",
 REFS = {"image_metadata", "inspect_users", "inspect_entrypoint", "prior_runtime"}
 
 
-def catalog():
+def catalog(*, project=False):
     raw = small_regular(CATALOG)
     data = unique_json(raw)
     if (not isinstance(data, dict) or set(data) != {"schema_version", "catalog_id", "capabilities"}
@@ -26,7 +21,10 @@ def catalog():
             or any(v not in ("evidence_bound", "allowed", "operator_approved", "legacy_exact",
                               "not_supported", "forbidden") for v in data["capabilities"].values())):
         raise ValueError("Invalid trusted capabilities catalog.")
-    return data, hashlib.sha256(raw).hexdigest()
+    # The raw catalog and the code defining project overrides are frozen separately.
+    if project:
+        data["capabilities"].update(PROJECT_CAPABILITIES)
+    return data, digest(raw)
 
 
 def string_list(value):
@@ -44,14 +42,14 @@ def validate_hypothesis(path, refs, bundle, *, project=None):
         allowed_refs = set()
     if not set(refs) <= REFS | allowed_refs or "image_metadata" not in refs:
         raise ValueError("Invalid trusted evidence context.")
-    data_catalog, catalog_hash = catalog()
+    data_catalog, catalog_hash = catalog(project=project is not None)
     try:
         if path.resolve(strict=True) != path:
             raise ValueError("Noncanonical hypothesis.")
         raw = small_regular(path)
     except (OSError, ValueError):
         return [finding("hypothesis_missing", "Provide a bounded canonical design_hypothesis.json; no runtime claim.", retryable=True)], None, catalog_hash
-    h = hashlib.sha256(raw).hexdigest()
+    h = digest(raw)
     try:
         d = unique_json(raw)
         if (not isinstance(d, dict) or set(d) != FIELDS
@@ -67,9 +65,7 @@ def validate_hypothesis(path, refs, bundle, *, project=None):
         findings.append(finding("hypothesis_evidence", "Reference only the evidence actually published by the orchestrator.", retryable=True))
     capabilities = data_catalog["capabilities"]
     if project is not None:
-        capabilities = {**capabilities, **PROJECT_CAPABILITIES}
-        required = project
-        if not required <= set(d["required_resources"]):
+        if not project <= set(d["required_resources"]):
             findings.append(finding("hypothesis_resources", "Declare all project resources.", retryable=True))
     for resource in sorted(set(d["required_resources"])):
         category = capabilities.get(resource)
@@ -87,9 +83,7 @@ def validate_hypothesis(path, refs, bundle, *, project=None):
 
 
 def hypothesis_prompt(*, project=False):
-    capabilities, _ = catalog()
-    if project:
-        capabilities["capabilities"].update(PROJECT_CAPABILITIES)
+    capabilities, _ = catalog(project=project)
     example = {"schema_version": 1, "state": "candidate_ready", "evidence_refs": ["image_metadata"],
                "assumptions": [], "runtime_uncertainties": [], "expected_readiness": [],
                "required_resources": [], "runtime_validation": "not_executed"}

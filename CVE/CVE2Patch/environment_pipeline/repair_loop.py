@@ -4,30 +4,15 @@ The active generated files remain compatible with the existing request plugin.
 Each completed attempt is copied out before releasing the active request.
 No Docker, privilege elevation or operational approvals occur here.
 """
-import hashlib
 import json
-from pathlib import Path
 import subprocess
 from datetime import datetime, timezone
 
 import yaml
 
-from .compose_review import PIPELINE_REL, bind_request, small_regular, unique_json, UniqueLoader
+from .artifacts import canonical_file, digest as sha, exists, unique_json
+from .compose_review import PIPELINE_REL, bind_request, UniqueLoader
 from .demo_policy import POLICY_ID, contract_prompt, OFFLINE_POLICY, OFFLINE_CONTRACT
-
-
-def canonical_file(path):
-    if path.resolve(strict=True) != path:
-        raise ValueError("Noncanonical iteration artifact.")
-    return small_regular(path)
-
-
-def exists(path):
-    return path.exists() or path.is_symlink()
-
-
-def sha(raw):
-    return hashlib.sha256(raw).hexdigest()
 
 
 def write_json(path, value):

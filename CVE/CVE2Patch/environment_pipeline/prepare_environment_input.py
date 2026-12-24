@@ -6,13 +6,18 @@ L'agente riceve soltanto il file di output. Nessuna chiamata di rete o a Docker.
 """
 import argparse
 import csv
-import hashlib
 import json
 import re
 import uuid
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Optional
+
+if __name__ == "__main__" and not __package__:
+    from _script import script_package
+    __package__ = script_package()
+
+from .artifacts import digest
 
 
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
@@ -48,7 +53,7 @@ class PreparationResult:
 
 
 def init_workspace(home, brief, plugin_bytes):
-    if hashlib.sha256(plugin_bytes).hexdigest() != PLUGIN_SHA256:
+    if digest(plugin_bytes) != PLUGIN_SHA256:
         raise ValueError("Il plugin operatore non coincide con la revisione autorizzata.")
     parent = home.resolve(strict=True)
     root = parent / ("CVE2Patch-agent-test." + uuid.uuid4().hex[:10])
@@ -305,7 +310,7 @@ def prepare_environment(
         "",
     ])
 
-    source_hash = hashlib.sha256(csv_path.read_bytes()).hexdigest()
+    source_hash = digest(csv_path.read_bytes())
 
     if create_workspace:
         plugin_bytes = read_operator_plugin(

@@ -5,7 +5,6 @@ container is created only for explicitly preauthorized file reads; it is never
 started. The resulting private bundle can be disclosed progressively offline.
 """
 import argparse
-import hashlib
 import io
 import json
 import os
@@ -16,12 +15,12 @@ import subprocess
 import tarfile
 import time
 
-try:
-    from .demo_policy import DIGEST, parse_image
-    from .compose_review import small_regular, unique_json
-except ImportError:
-    from demo_policy import DIGEST, parse_image
-    from compose_review import small_regular, unique_json
+if __name__ == "__main__" and not __package__:
+    from _script import script_package
+    __package__ = script_package()
+
+from .demo_policy import DIGEST, parse_image
+from .artifacts import digest, json_bytes, small_regular, unique_json, write_new
 
 SCHEMA = "technical_image_evidence_v1"
 KINDS = ("inspect_users", "inspect_entrypoint")
@@ -31,22 +30,6 @@ ENTRY_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\Z")
 ENTRY_DIRS = ("/usr/local/bin", "/usr/bin", "/bin")
 MAX_FILE = 16 * 1024
 MAX_OUTPUT = 128 * 1024
-
-
-def digest(raw):
-    return hashlib.sha256(raw).hexdigest()
-
-
-def json_bytes(value):
-    return (json.dumps(value, indent=2, ensure_ascii=True) + "\n").encode()
-
-
-def write_new(path, raw):
-    if path.parent.resolve(strict=True) != path.parent or path.resolve() != path:
-        raise ValueError("Evidence destination must be canonical.")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "wb") as stream:
-        stream.write(raw)
 
 
 def bounded_call(prefix, *args, limit=MAX_OUTPUT, timeout=30):

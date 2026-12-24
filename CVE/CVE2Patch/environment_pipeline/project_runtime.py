@@ -3,18 +3,16 @@ from pathlib import Path
 import json
 import os
 import secrets
-import sys
 import tempfile
 import time
 import yaml
 
 from .compose_review import UniqueLoader, local_port, review_health_profile
-from .demo_policy import assess_project, bind_demo_probe, parse_image, L1_RESOURCE_LIMITS
-from .image_inspector import metadata_from_inspect, json_bytes, digest, write_new
+from .demo_policy import assess_project, bind_demo_probe, L1_RESOURCE_LIMITS
+from .image_inspector import metadata_from_inspect
+from .artifacts import json_bytes, digest, write_new
 
-# Existing operator CLI modules use sibling imports.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import supervised_setup as setup
+from . import runtime_checks as setup
 
 
 def prepare(raw, bundles, pins, profile):
@@ -24,22 +22,15 @@ def prepare(raw, bundles, pins, profile):
         raise ValueError("Provide one digest per independent bundle, primary first.")
     if assess_project(config, images, local_port):
         raise ValueError("Project no longer passes offline policy.")
-    approved = {}
-    for image, pin in zip(images, pins):
-        repo, sha, _ = parse_image(pin, pinned=True)
-        meta = images[image]["metadata"]
-        if (repo + "@" + sha not in meta["repo_digests"] or
-                (parse_image(image)[2] and parse_image(image)[1] != sha)):
-            raise ValueError("Unbound project digest.")
-        approved[image] = repo + "@" + sha
+    approved = {image: setup.reviewed_pin(image, pin, images[image])
+                for image, pin in zip(images, pins)}
     services, volumes, metadata = {}, {}, {}
     for index, (name, spec) in enumerate(config["services"].items()):
         image = spec["image"]
         metadata[name] = images[image]["metadata"]
-        fields = {"image": approved[image], "user": images[image]["approved_user"],
-                  "read_only": spec["read_only"], "cap_drop": ["ALL"], "privileged": False,
-                  "security_opt": ["no-new-privileges:true"], "restart": "no",
-                  "ports": [local_port(p) for p in spec.get("ports", [])], **L1_RESOURCE_LIMITS}
+        ports = [local_port(p) for p in spec.get("ports", [])]
+        fields = setup.service_fields(approved[image], ports, spec, images[image]["approved_user"])
+        fields.update(L1_RESOURCE_LIMITS)
         for key in ("depends_on", "environment", "tmpfs"):
             if key in spec:
                 fields[key] = spec[key]
@@ -70,8 +61,7 @@ def run(plan, directory, *, transport=None, health=None):
     runtime, metadata, target, profile = plan
     if transport is None and os.geteuid() == 0:
         raise ValueError("Operator must not run as root.")
-    sys.path.insert(0, str(setup.LAB))
-    from health_checks import check_health, VERSION_PROBES
+    from lab.health_checks import check_health, VERSION_PROBES
     probe = bind_demo_probe(metadata[target]["image"], profile, target, VERSION_PROBES)
     project = "demo" + secrets.token_hex(12)
     work = Path(tempfile.mkdtemp(dir=directory, prefix="runtime-"))

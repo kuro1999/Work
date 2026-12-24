@@ -4,8 +4,6 @@ import hashlib
 import io
 import json
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,14 +11,11 @@ import uuid
 
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "environment_pipeline"))
-
-import compose_review as reviewer
-import supervised_setup as setup
-from demo_policy import HTTPD_PROFILE, POLICY_ID, assess_demo
+from environment_pipeline import compose_review as reviewer
+from environment_pipeline import supervised_setup as setup
+from environment_pipeline.demo_policy import HTTPD_PROFILE, POLICY_ID, assess_demo
 from environment_pipeline.repair_loop import run_demo_cycle
-from operator_workflow import workflow_status
+from environment_pipeline.operator_workflow import workflow_status
 
 IMAGE = "docker.io/library/httpd:example"
 DIGEST = "httpd@sha256:" + "a" * 64

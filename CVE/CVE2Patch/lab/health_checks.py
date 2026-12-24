@@ -6,7 +6,10 @@ import socket
 import time
 from urllib.parse import urljoin, urlsplit
 
-from launcher_support import LabError
+if __package__:
+    from .launcher_support import LabError
+else:  # Existing standalone Lab scripts.
+    from launcher_support import LabError
 
 # Reviewed read-only commands. Profiles can select a probe, not supply arbitrary commands.
 VERSION_PROBES = {

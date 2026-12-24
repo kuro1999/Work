@@ -1,18 +1,17 @@
 """Operator workflow: read-only coordination of reviewed designs."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
-from compose_review import main as review_main
 from datetime import datetime, timezone
-from compose_review import READY_SCOPE, small_regular, unique_json
 
-from compose_review import (
-    PIPELINE_REL,
-    bind_request,
-    small_regular,
-    unique_json,
+if __name__ == "__main__" and not __package__:
+    from _script import script_package
+    __package__ = script_package()
+
+from .artifacts import digest, small_regular, unique_json
+from .compose_review import (
+    PIPELINE_REL, READY_SCOPE, bind_request, main as review_main,
 )
 
 
@@ -41,9 +40,7 @@ def workflow_status(workspace):
     candidate = generated / "compose.yaml"
     request = generated / "deployment_request.json"
 
-    candidate_hash = hashlib.sha256(
-        small_regular(candidate)
-    ).hexdigest()
+    candidate_hash = digest(small_regular(candidate))
 
     _, binding = bind_request(
         candidate, request, candidate_hash
@@ -141,7 +138,7 @@ def record_operator_decision(workspace, destination, decision):
 
 def publish_supervised_result(workspace, receipt_path):
     """Import an operator-side supervised setup receipt, never execute Docker."""
-    from compose_review import publish, summarize_operator_result
+    from .compose_review import publish, summarize_operator_result
 
     root = workspace.resolve(strict=True)
     status = workflow_status(root)
@@ -151,7 +148,7 @@ def publish_supervised_result(workspace, receipt_path):
                ("request_id", "request_sha256", "candidate_sha256")}
     result = summarize_operator_result(receipt_path, root, binding)
     raw = small_regular(receipt_path)
-    if hashlib.sha256(raw).hexdigest() != result["source_sha256"]:
+    if digest(raw) != result["source_sha256"]:
         raise ValueError("Receipt changed during import.")
     receipt = unique_json(raw)
     # Do not publish raw paths, commands, logs or credentials. Existing
@@ -199,8 +196,8 @@ def publish_supervised_result(workspace, receipt_path):
 
 
 def collect_readiness(workspace, profile_path, destination):
-    from health_checks import check_health, validate_profiles
-    from launcher_support import LabError
+    from lab.health_checks import check_health, validate_profiles
+    from lab.launcher_support import LabError
 
     root = workspace.resolve(strict=True)
     status = workflow_status(root)
