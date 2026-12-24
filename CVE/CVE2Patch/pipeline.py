@@ -106,7 +106,7 @@ def run_supervised_setup(workspace: Path, args):
     subprocess.run(command, check=True)
 
 
-def run_project_review(workspace, args):
+def run_project_review(workspace, args, experiment=None):
     """Use the existing design loop without creating a runtime-compatible receipt."""
     import yaml
     from environment_pipeline.compose_review import UniqueLoader, local_port, bind_request
@@ -116,8 +116,12 @@ def run_project_review(workspace, args):
     from environment_pipeline.repair_loop import canonical_file, run_demo_cycle
 
     paths = [args.image_evidence, *(args.additional_image_evidence or [])]
-    broker = EvidenceWorkflow.from_paths(workspace, paths, run_designer,
-                                         maximum=args.max_evidence_requests or MAX_REQUESTS)
+    from environment_pipeline.design_hypothesis import hypothesis_prompt, validate_hypothesis
+    from environment_pipeline.demo_policy import project_resources
+    opts = experiment or {}
+    broker = EvidenceWorkflow.from_paths(workspace, paths, opts.get("designer", run_designer),
+                                         previous_kinds=opts.get("previous_kinds", ()),
+                                         maximum=MAX_REQUESTS if args.max_evidence_requests is None else args.max_evidence_requests)
     if sorted(args.operator_reviewed_image) != sorted(broker.images):
         raise ValueError("Serve un'approvazione esatta per ogni immagine.")
     evidence = {image: pair[0] for image, pair in broker.images.items()}
@@ -130,18 +134,37 @@ def run_project_review(workspace, args):
         raw = canonical_file(candidate)
         _, binding = bind_request(candidate, broker.generated / "deployment_request.json", digest(raw))
         try:
-            findings = assess_project(yaml.load(raw, Loader=UniqueLoader), evidence, local_port)
+            config = yaml.load(raw, Loader=UniqueLoader)
+            findings = assess_project(config, evidence, local_port)
+            if not findings and experiment:
+                main = next(s for s in config["services"].values() if "ports" in s)
+                if main["image"] != args.operator_reviewed_image[0]:
+                    findings.append(finding("wrong_application", "Publish only the primary image.", retryable=True))
         except (yaml.YAMLError, ValueError, RecursionError, TypeError):
             findings = [finding("invalid_project", "Invalid Compose document.", retryable=True)]
         result = {**binding, "review_policy": OFFLINE_POLICY, "findings": findings,
                   "structural_review": "findings" if findings else "no_findings_in_checked_subset",
                   "collection_sha256": broker.bundle_sha256, "deployment": "not_executed",
                   "authorization": "requires_independent_operator_review", "execution_authorized": False}
+        if experiment:
+            refs = ["image_metadata", *broker.records]
+            if opts["prior_runtime"]:
+                refs.append("prior_runtime")
+            resources = project_resources(config) if not findings else set()
+            permission = {"allow_writable_rootfs": any(b["allow_writable_rootfs"] for b in evidence.values())}
+            extra, hh, ch = validate_hypothesis(broker.generated / "design_hypothesis.json",
+                                               refs, permission, project=resources)
+            findings.extend(extra)
+            result.update(hypothesis_sha256=hh, capabilities_catalog_sha256=ch,
+                          structural_review="findings" if findings else "no_findings_in_checked_subset")
         write_new(broker.pipeline / "review_result.json", json_bytes(result))
 
     try:
         return run_demo_cycle(workspace, args.operator_reviewed_image, args.max_attempts or 3,
-                              broker, review, project_offline=True)
+                              broker, review, project_offline=True, require_hypothesis=bool(experiment),
+                              on_attempt=opts.get("on_attempt"),
+                              prompt_suffix=(hypothesis_prompt(project=True) + opts["prompt_suffix"]
+                                             if experiment else ""))
     finally:
         broker.finish()
 
@@ -159,9 +182,9 @@ def run_demo_design_flow(workspace: Path, args, *, experiment=None):
             raise ValueError("Profilo health indipendente richiesto fuori dalla workspace.")
 
     if getattr(args, "offline_project", False) or getattr(args, "additional_image_evidence", None):
-        if experiment is not None or profile is not None:
+        if experiment is None and profile is not None:
             raise ValueError("La revisione multiservizio è solo offline.")
-        return run_project_review(workspace, args)
+        return run_project_review(workspace, args, experiment)
     bundle = None
     bundle_hash = None
     designer = experiment["designer"] if experiment is not None else run_designer

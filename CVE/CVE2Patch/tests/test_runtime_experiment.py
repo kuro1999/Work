@@ -276,6 +276,145 @@ class ExperimentTests(unittest.TestCase):
         call_factory.assert_not_called()
         self.assertFalse((self.root / "receipt.json").exists())
 
+    def project_case(self, **fields):
+        app = candidate()["services"]["cache"]
+        dep = dict(app, **fields)
+        dep.pop("ports")
+        spec = {"services": {"app": dict(app, depends_on=["db"]), "db": dep}}
+        from environment_pipeline.demo_policy import project_resources
+        return spec, hypothesis(resources=sorted(project_resources(spec)))
+
+    def test_project_undeclared_resource(self):
+        spec, _ = self.project_case()
+        state = self.initial([(spec, hypothesis())], project=True, max_attempts=1)
+        self.assertEqual(state["phase"], "stopped")
+        self.assertIn("hypothesis_resources", (self.workspaces[0] / PIPELINE_REL / "review_result.json").read_text())
+
+    def test_project_rejected_fields(self):
+        from environment_pipeline.project_runtime import prepare
+        for fields in ({"environment": {"X": "${HOST}"}}, {"volumes": ["/home:/data"]},
+                       {"tmpfs": ["/tmp"]}, {"command": ["custom"]}, {"privileged": True}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                prepare(yaml.safe_dump(self.project_case(**fields)[0]), [bundle()], [PIN],
+                        json.loads(self.profile.read_text()))
+
+    def test_project_explicit_resource_plan(self):
+        from environment_pipeline.project_runtime import prepare
+        from environment_pipeline.demo_policy import PROJECT_TMPFS
+        spec, _ = self.project_case(tmpfs=PROJECT_TMPFS, volumes=["/data"], environment={"TZ": "UTC"})
+        runtime, _, target = prepare(yaml.safe_dump(spec), [bundle()], [PIN],
+                                     json.loads(self.profile.read_text()))
+        self.assertEqual(target, "app")
+        db = runtime["services"]["db"]
+        self.assertEqual(db["ports"], [])
+        self.assertEqual(db["environment"], {"TZ": "UTC"})
+        self.assertTrue(db["volumes"][0].endswith(":/data"))
+        self.assertEqual(db["tmpfs"], PROJECT_TMPFS)
+        self.assertEqual(db["pids_limit"], 128)
+
+    def start_project(self):
+        spec, h = self.project_case()
+        spec["services"]["db"]["image"] = IMAGE + "2"
+        other = self.root / "other.json"
+        value = bundle()
+        value["metadata"]["image"] = IMAGE + "2"
+        other.write_bytes(json_bytes(value))
+        state = self.initial(["entrypoint", (spec, h)], additional_image_evidence=[other],
+                             operator_reviewed_image=[IMAGE, IMAGE + "2"])
+        self.assertEqual(state["phase"], "awaiting_operator_approval")
+        return other
+
+    def test_project_modified_dependency(self):
+        other = self.start_project()
+        (self.exp / "additional-0.json").write_bytes(other.read_bytes() + b" ")
+        with self.assertRaises(ValueError):
+            self.approve(additional_image_digest=[PIN])
+        self.assertEqual(self.state()["used"]["runtime_attempts"], 0)
+
+    def test_project_wrong_digest(self):
+        self.start_project()
+        with self.assertRaises(ValueError):
+            self.approve(additional_image_digest=["redis@sha256:" + "f" * 64])
+        self.assertEqual(self.state()["used"]["runtime_attempts"], 0)
+
+    def project_execution(self, mode="ok"):
+        from environment_pipeline import project_runtime as runtime
+        self.start_project()
+        calls = []
+        context = {}
+        def call(*args, **kwargs):
+            calls.append(args)
+            if args[:2] == ("image", "inspect"):
+                return json.dumps([image_record()])
+            if args[1] == "ls":
+                return "leftover" if context.get("down") and mode == "leftover" else ""
+            if args[0] == "compose":
+                context["project"] = args[2]
+                if "ps" in args:
+                    return CID if args[-1] == "app" else "d"*64
+                if "down" in args:
+                    context["down"] = True
+                    return ""
+                if "up" in args:
+                    self.assertIn("--no-build", args)
+                    self.assertEqual(args[-1], "never")
+                    return ""
+            if args[:2] == ("container", "inspect"):
+                app = args[-1] == CID
+                name = "app" if app else "db"
+                ports = {"6379/tcp": [{"HostIp": "127.0.0.1", "HostPort": "16379"}]}
+                state = {"Running": True}
+                if not app and mode != "missing":
+                    state["Health"] = {"Status": "healthy"}
+                return json.dumps([{
+                    "Image": ID if app or mode != "drift" else "bad", "State": state,
+                    "Config": {"Labels": {"com.docker.compose.project": context["project"],
+                                          "com.docker.compose.service": name},
+                               "User": "999:999", "Entrypoint": ["docker-entrypoint.sh"],
+                               "Cmd": ["redis-server"]},
+                    "HostConfig": {"Memory": 512 * 1024**2, "NanoCpus": 10**9, "PidsLimit": 128,
+                                   "ReadonlyRootfs": True, "Privileged": False, "CapDrop": ["ALL"],
+                                   "SecurityOpt": ["no-new-privileges:true"]},
+                    "Mounts": [], "NetworkSettings": {"Ports": ports if app else {}}
+                }])
+            raise AssertionError(args)
+        def health(profile, compose):
+            return {"state": "failed" if mode == "retry" else "ok", "attempts": 1}
+        if mode == "retry":
+            spec, h = self.project_case(environment={"TZ": "UTC"})
+            spec["services"]["db"]["image"] = IMAGE + "2"
+            self.actions = [(spec, h)]
+        self.backend.backend_id = exp.PROJECT_BACKEND
+        self.backend.execute_project = lambda plan, directory: runtime.run(
+            plan, directory, transport=call, health=health)
+        state = self.approve(additional_image_digest=[PIN])
+        self.assertTrue(context["down"])
+        self.assertEqual(sum("up" in c for c in calls), 1)
+        return state
+
+    def test_project_runtime(self):
+        state = self.project_execution()
+        self.assertEqual(state["phase"], "runtime_validated")
+        self.assertEqual(state["last_runtime"]["cleanup"], "removed")
+
+    def test_project_no_dependency_probe(self):
+        state = self.project_execution("missing")
+        self.assertEqual(state["reason"], "health_unverified")
+        self.assertEqual(state["last_runtime"]["service"], "db")
+
+    def test_project_cleanup_failure_stops(self):
+        self.assertEqual(self.project_execution("leftover")["reason"], "cleanup_failed")
+
+    def test_project_identity_failure_stops(self):
+        self.assertEqual(self.project_execution("drift")["reason"], "verification_failed")
+
+    def test_project_retry_needs_new_approval(self):
+        state = self.project_execution("retry")
+        self.assertEqual(state["phase"], "awaiting_operator_approval")
+        self.assertEqual(state["used"]["runtime_attempts"], 1)
+        self.assertEqual(state["used"]["evidence_requests"], 1)
+        self.assertIn("readiness_failed", self.prompts[-1])
+
     def test_controller_integrates_with_real_runner_using_simulated_docker(self):
         self.initial()
         calls = []

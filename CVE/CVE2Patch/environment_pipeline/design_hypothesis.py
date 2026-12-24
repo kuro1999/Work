@@ -5,10 +5,10 @@ from pathlib import Path
 
 try:
     from .compose_review import small_regular, unique_json
-    from .demo_policy import finding
+    from .demo_policy import finding, PROJECT_CAPABILITIES
 except ImportError:
     from compose_review import small_regular, unique_json
-    from demo_policy import finding
+    from demo_policy import finding, PROJECT_CAPABILITIES
 
 CATALOG = Path(__file__).with_name("capabilities_catalog.json")
 FIELDS = {"schema_version", "state", "evidence_refs", "assumptions",
@@ -35,9 +35,14 @@ def string_list(value):
                     and all(c.isprintable() or c in "\n\t" for c in v) for v in value))
 
 
-def validate_hypothesis(path, refs, bundle):
+def validate_hypothesis(path, refs, bundle, *, project=None):
     """Return bounded findings and the hash of the exact reviewed declaration."""
-    if not set(refs) <= REFS or "image_metadata" not in refs:
+    if project is not None:
+        import re
+        allowed_refs = {r for r in refs if re.fullmatch(r"[a-f0-9]{64}_inspect_(users|entrypoint)", r)}
+    else:
+        allowed_refs = set()
+    if not set(refs) <= REFS | allowed_refs or "image_metadata" not in refs:
         raise ValueError("Invalid trusted evidence context.")
     data_catalog, catalog_hash = catalog()
     try:
@@ -61,6 +66,11 @@ def validate_hypothesis(path, refs, bundle):
             or len(set(d["evidence_refs"])) != len(d["evidence_refs"])):
         findings.append(finding("hypothesis_evidence", "Reference only the evidence actually published by the orchestrator.", retryable=True))
     capabilities = data_catalog["capabilities"]
+    if project is not None:
+        capabilities = {**capabilities, **PROJECT_CAPABILITIES}
+        required = project
+        if not required <= set(d["required_resources"]):
+            findings.append(finding("hypothesis_resources", "Declare all project resources.", retryable=True))
     for resource in sorted(set(d["required_resources"])):
         category = capabilities.get(resource)
         if category == "forbidden":
@@ -76,8 +86,10 @@ def validate_hypothesis(path, refs, bundle):
     return findings, h, catalog_hash
 
 
-def hypothesis_prompt():
+def hypothesis_prompt(*, project=False):
     capabilities, _ = catalog()
+    if project:
+        capabilities["capabilities"].update(PROJECT_CAPABILITIES)
     example = {"schema_version": 1, "state": "candidate_ready", "evidence_refs": ["image_metadata"],
                "assumptions": [], "runtime_uncertainties": [], "expected_readiness": [],
                "required_resources": [], "runtime_validation": "not_executed"}

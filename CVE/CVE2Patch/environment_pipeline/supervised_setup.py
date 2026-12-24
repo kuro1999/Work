@@ -151,6 +151,24 @@ def inspect_image(call, image):
     return data[0]
 
 
+def matching_storage(host, mounts, expected, project):
+    tmp = host.get("Tmpfs") or {}
+    if "tmpfs" in expected:
+        if (set(tmp) != {"/tmp"} or
+                set(tmp["/tmp"].split(",")) != set(expected["tmpfs"][0].split(":", 1)[1].split(","))):
+            return False
+    elif tmp:
+        return False
+    volumes = []
+    for mount in mounts:
+        if mount.get("Type") == "tmpfs" and mount.get("Destination") == "/tmp" and tmp:
+            continue
+        if mount.get("Type") != "volume" or mount.get("Destination") != "/data" or mount.get("RW") is not True:
+            return False
+        volumes.append(mount.get("Name"))
+    return volumes == [project + "_" + v.split(":")[0] for v in expected.get("volumes", [])]
+
+
 def verify_container(call, compose, service, runtime, expected_id, project, *, image_metadata=None):
     ids = compose("ps", "--all", "--quiet", service).split()
     if len(ids) != 1 or not re.fullmatch(r"[0-9a-f]{12,64}", ids[0]):
@@ -207,9 +225,9 @@ def verify_container(call, compose, service, runtime, expected_id, project, *, i
                 or sorted((host.get("SecurityOpt") or [])) not in (
                     ["no-new-privileges:true"], ["no-new-privileges"])
                 or not isinstance(item.get("Mounts"), list)
-                or any(m.get("Type") != "tmpfs" or m.get("Destination") != "/tmp"
-                       for m in item["Mounts"])
-                or ("command" not in expected and (item["Mounts"] or host.get("Tmpfs")))):
+                or not matching_storage(host, item["Mounts"], expected, project)
+                or any(f"{k}={v}" not in (cfg.get("Env") or [])
+                       for k, v in expected.get("environment", {}).items())):
             raise ValueError("Runtime differs from the evidence-bound non-root profile.")
     if "mem_limit" in expected:
         host = item.get("HostConfig", {})

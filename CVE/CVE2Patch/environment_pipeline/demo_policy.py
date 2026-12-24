@@ -244,6 +244,10 @@ def contract_prompt(approved_images, *, image_evidence=None):
     )
 
 
+PROJECT_CAPABILITIES = {"dependent_service": "allowed", "temporary_storage": "allowed",
+                        "application_configuration": "allowed", "project_volume": "allowed"}
+PROJECT_TMPFS = ["/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777"]
+PROJECT_ENV = {"TZ": {"UTC", "Etc/UTC"}, "LANG": {"C", "C.UTF-8"}}
 OFFLINE_POLICY = "maintained_project_offline_v1"
 OFFLINE_CONTRACT = (
     "Solo progettazione offline di demo mantenute. Nessun avvio autorizzato. "
@@ -253,7 +257,9 @@ OFFLINE_CONTRACT = (
     "essere raggiungibile dall'applicazione tramite depends_on. Per ogni servizio "
     "usa image, user numerico approvato, read_only true (false solo se autorizzato), "
     "cap_drop [ALL], security_opt [no-new-privileges:true], restart 'no'. "
-    "Niente altri campi. Se manca un'immagine necessaria, segnala il limite."
+    "Opzionali solo se necessari: environment con TZ=UTC o Etc/UTC e LANG=C o C.UTF-8, "
+    "tmpfs ['/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777'], volumes ['/data'] "
+    "(volume effimero di progetto). Niente altri campi. Se manca un'immagine necessaria, segnala il limite."
 )
 
 
@@ -265,6 +271,8 @@ def assess_project(config, evidence, local_port):
     services = config["services"]
     if not isinstance(services, dict) or not services:
         return [finding("missing_service", "Expected a service mapping.", retryable=True)]
+    if len(services) > 5:
+        return [finding("service_limit", "This demo supports at most five services.")]
     graph, public, findings = {}, [], []
     for name, service in services.items():
         if (not isinstance(name, str) or not SERVICE_NAME.fullmatch(name)
@@ -277,6 +285,14 @@ def assess_project(config, evidence, local_port):
         graph[name] = deps
         fields = dict(service)
         fields.pop("depends_on", None)
+        env = fields.pop("environment", {})
+        if (not isinstance(env, dict) or any(k not in PROJECT_ENV or not isinstance(v, str)
+                or v not in PROJECT_ENV[k] for k, v in env.items())):
+            findings.append(finding("configuration_invalid", "Unsupported literal environment.", location=name))
+        if fields.pop("tmpfs", PROJECT_TMPFS) != PROJECT_TMPFS:
+            findings.append(finding("tmpfs_invalid", "Use the bounded temporary directory.", location=name))
+        if fields.pop("volumes", ["/data"]) != ["/data"]:
+            findings.append(finding("volume_invalid", "Only ephemeral /data storage.", forbidden=True, location=name))
         if "ports" in fields:
             public.append(name)
         image = fields.get("image")
@@ -286,7 +302,7 @@ def assess_project(config, evidence, local_port):
         issues, _, _ = assess_demo({"services": {name: fields}}, [image], local_port,
                                    image_evidence=evidence[image], internal="ports" not in fields)
         findings.extend({**issue, "location": name} for issue in issues)
-        if "tmpfs" in fields or "command" in fields:
+        if "command" in fields:
             findings.append(finding("unsupported_override", "Keep image defaults.", location=name))
     try:
         TopologicalSorter(graph).prepare()
@@ -304,3 +320,16 @@ def assess_project(config, evidence, local_port):
         if visited != set(services):
             findings.append(finding("unrelated_service", "Check disconnected services.", retryable=True))
     return findings
+
+
+def project_resources(config):
+    services = config["services"]
+    result = {"dependent_service"} if len(services) > 1 else set()
+    for service in services.values():
+        for key, capability in (("tmpfs", "temporary_storage"), ("volumes", "project_volume"),
+                                ("environment", "application_configuration")):
+            if key in service:
+                result.add(capability)
+        if service["read_only"] is False:
+            result.add("writable_rootfs")
+    return result
