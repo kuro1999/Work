@@ -35,7 +35,7 @@ def external(path, work=None):
 
 def source_fingerprint():
     root = Path(__file__).resolve().parents[1]
-    files = ("pipeline.py", "environment_pipeline/experiment_workflow.py",
+    files = ("pipeline.py", "environment_pipeline/requirements.py", "environment_pipeline/experiment_workflow.py",
              "environment_pipeline/__init__.py", "environment_pipeline/_script.py",
              "environment_pipeline/store.py", "environment_pipeline/results.py",
              "environment_pipeline/artifacts.py", "environment_pipeline/runtime_checks.py", "lab/__init__.py",

@@ -247,3 +247,42 @@ Eseguire `python3 -B -m unittest discover -s tests` per la suite simulata. Prima
 Il campo deve riferirsi alla dipendenza effettiva e riportare esattamente il valore concordato tra `ok`, `healthy`, `ready`, `up`, `connected`. Il controllo HTTP richiede una risposta 2xx. Un controllo Docker negativo impedisce il successo. In assenza di controllo Docker la dipendenza può risultare `application_verified` tramite il campo applicativo. Un campo statico sarebbe una prova inadeguata. Verificare che il campo cambi quando viene meno la dipendenza in una demo controllata. Le applicazioni prive di un segnale compatibile restano fuori da questa modalità.
 
 La suite include un test HTTP locale con due servizi temporanei e un controllo negativo. Dopo la patch ripetere su VM la demo singola e una demo multi-servizio con dipendenza reale. Verificare ricevuta, versione, stato di ogni servizio e rimozione delle risorse di progetto prima di chiudere la validazione.
+
+### Analisi preliminare dei requisiti di una demo mantenuta
+
+Da CVE/CVE2Patch, come utente normale senza accesso diretto al socket Docker, eseguire
+
+```bash
+python3 pipeline.py --demo --requirements --product demo:widget --release 1.0.0
+```
+
+Sostituire prodotto e versione con quelli della demo. È possibile aggiungere
+`--brief note.txt` per fornire al designer documentazione pubblica autorizzata
+(UTF-8, massimo 8000 caratteri). Il testo viene inviato al modello e archiviato.
+Escludere credenziali, segreti e soluzioni di riferimento. L'analisi usa OpenCode
+senza consultare registri Docker o acquisire documentazione esterna. Le proposte
+del modello richiedono riscontro indipendente.
+
+La directory indicata da `workspace` contiene, sotto `CVE/CVE2Patch/environment_pipeline/`,
+la proposta `generated/requirements.json` e la valutazione `requirements_review.json`.
+Il designer può descrivere servizi, dipendenze, nomi di parametri, storage,
+controlli funzionali, ipotesi e informazioni mancanti prima della selezione
+delle immagini. I campi descrittivi sono dati non fidati e non vengono eseguiti.
+Il rapporto controlla la forma e il grafo, confronta le immagini proposte e
+le capacità dichiarate con il catalogo e conserva i rilievi. La semantica dei
+parametri, dello storage e dei controlli resta da verificare.
+
+| Stato | Significato |
+|---|---|
+| invalid | Documento o grafo non valido, uscita 1 |
+| forbidden | Almeno una capacità dichiarata è vietata |
+| unsupported | Immagine, capacità o dimensione oltre il contratto runtime |
+| missing | Evidenze insufficienti |
+| review | Proposta da esaminare indipendentemente |
+
+Gli stati sono in ordine di priorità. Un rapporto valido termina con codice 0
+anche quando documenta un limite. Output assente, file inattesi o input cambiati
+interrompono la procedura. Nessun esito autorizza un avvio. Il rapporto non è un
+Compose, un bundle tecnico o un profilo health. Gli esperimenti supervisionati
+restano separati e richiedono tutti gli input approvati già previsti. Usare il
+checkout originale per consultare esperimenti legati alle vecchie impronte.

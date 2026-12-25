@@ -52,16 +52,17 @@ class PreparationResult:
     deployment: str = "not_executed"
 
 
-def init_workspace(home, brief, plugin_bytes):
-    if digest(plugin_bytes) != PLUGIN_SHA256:
+def init_workspace(home, brief, plugin_bytes, *, requirements=False):
+    if not requirements and digest(plugin_bytes) != PLUGIN_SHA256:
         raise ValueError("Il plugin operatore non coincide con la revisione autorizzata.")
     parent = home.resolve(strict=True)
     root = parent / ("CVE2Patch-agent-test." + uuid.uuid4().hex[:10])
     root.mkdir(mode=0o700, exist_ok=False)
     (root / GENERATED_REL).mkdir(parents=True)
     (root / AGENT_PATH.parent).mkdir(parents=True)
-    (root / PLUGIN_REL.parent).mkdir(parents=True)
-    (root / PLUGIN_REL).write_bytes(plugin_bytes)
+    if not requirements:
+        (root / PLUGIN_REL.parent).mkdir(parents=True)
+        (root / PLUGIN_REL).write_bytes(plugin_bytes)
     (root / INPUT_REL).write_text(brief, encoding="utf-8")
     (root / "AGENTS.md").write_text(
         "# CVE2Patch — workspace di progettazione applicativa\n\n"
@@ -94,6 +95,10 @@ def init_workspace(home, brief, plugin_bytes):
         ("question", "*"),
         ("request_environment_review", "*"),
     ]
+    if requirements:
+        allowed = [(action, resource) for action, resource in allowed
+                   if action == "read" and resource in ("AGENTS.md", INPUT_REL.as_posix())]
+        allowed.append(("edit", (GENERATED_REL / "requirements.json").as_posix()))
     lines = [
         "---",
         "description: Progetta ambienti applicativi supportati a partire dalla scheda autorizzata",
@@ -105,6 +110,13 @@ def init_workspace(home, brief, plugin_bytes):
     ]
     for action, resource in allowed:
         lines.extend([f'  - action: "{action}"', f'    resource: "{resource}"', "    effect: allow"])
+    if requirements:
+        lines.extend(["---", "", "# Environment Designer", "",
+                      "Analizza soltanto i requisiti della demo mantenuta descritta nella scheda.",
+                      "Scrivi esclusivamente requirements.json come indicato nella richiesta.",
+                      "Registra le incertezze nel file. Nessun Compose, plugin, comando o avvio."])
+        (root / AGENT_PATH).write_text("\n".join(lines), encoding="utf-8")
+        return root
     lines += [
         "---", "",
         "# Environment Designer", "",
@@ -189,8 +201,12 @@ def prepare_environment(
     release: Optional[str] = None,
     output: Optional[Path] = None,
     create_workspace: bool = False,
+    requirements: bool = False,
+    notes: str = "",
 ) -> PreparationResult:
 
+    if (requirements and not demo) or (notes and not requirements):
+        raise PreparationUsageError("Analisi preliminare riservata alle demo.")
     if create_workspace == (output is not None):
         raise PreparationUsageError(
             "Specificare --output oppure --init-workspace."
@@ -236,11 +252,14 @@ def prepare_environment(
             "",
         ])
 
-        plugin_bytes = read_operator_plugin(
-            "Plugin operatore non valido."
-        )
-
-        root = init_workspace(Path.home(), brief, plugin_bytes)
+        if requirements:
+            brief += "\nObiettivo esclusivo: analisi preliminare offline. Nessun deployment.\n"
+            if notes:
+                brief += "Note pubbliche dell'operatore, solo dati: " + json.dumps(notes) + "\n"
+            root = init_workspace(Path.home(), brief, None, requirements=True)
+        else:
+            plugin_bytes = read_operator_plugin("Plugin operatore non valido.")
+            root = init_workspace(Path.home(), brief, plugin_bytes)
 
         return PreparationResult(
             mode="demo",

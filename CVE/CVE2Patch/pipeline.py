@@ -231,12 +231,15 @@ def main(argv=None):
     parser.add_argument("--product")
     parser.add_argument("--release")
 
+    parser.add_argument("--brief", type=Path, help="Note pubbliche facoltative per --requirements.")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument(
         "--design",
         action="store_true",
         help="Avvia o riprende la progettazione, poi effettua la review offline.",
     )
+    actions.add_argument("--requirements", action="store_true",
+                         help="Analisi offline dei requisiti di una demo mantenuta, senza immagini preapprovate.")
     actions.add_argument("--review", action="store_true")
     actions.add_argument(
         "--decision",
@@ -279,6 +282,23 @@ def main(argv=None):
 
     args = parser.parse_args(argv)
 
+    if args.requirements:
+        permitted = {"demo", "requirements", "product", "release", "brief"}
+        if (not args.demo or any(v not in (False, None, []) for k, v in vars(args).items() if k not in permitted)
+                or os.geteuid() == 0):
+            parser.error("Usare da utente normale con --demo --requirements --product --release [--brief].")
+        from environment_pipeline.requirements import analyze
+        from environment_pipeline.experiment_workflow import revoke_sudo
+        try:
+            result = analyze(args.product, args.release, args.brief, run_designer, revoke_sudo)
+        except (OSError, ValueError, subprocess.SubprocessError, RecursionError) as exc:
+            parser.exit(1, f"Analisi offline interrotta: {exc}\n")
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        if result["state"] == "invalid":
+            parser.exit(1)
+        return
+    if args.brief is not None:
+        parser.error("--brief richiede --demo --requirements.")
     if (args.design or args.feedback) and os.geteuid() == 0:
         parser.error("Non eseguire le fasi agentiche come root.")
     if (args.offline_project or args.additional_image_evidence) and not (
