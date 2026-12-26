@@ -4,6 +4,8 @@ This is a deliberately bounded compatibility policy, not a safety certificate.
 No application release is selected here; operator approval is always required.
 """
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from .artifacts import digest, small_regular, unique_json
@@ -42,6 +44,21 @@ HTTPD_PROFILE = {
 }
 
 
+_reviewed_digests = ContextVar("reviewed_demo_digests", default=frozenset())
+DEMO_PIN = re.compile(r"docker[.]io/[a-z0-9][a-z0-9_-]{0,62}/[a-z0-9][a-z0-9_.-]{0,126}@sha256:[0-9a-f]{64}\Z")
+
+
+@contextmanager
+def reviewed_demo_images(images):
+    """Only exact operator-selected Docker Hub pins, limited to this operation."""
+    pins = frozenset(i for i in images if DEMO_PIN.fullmatch(i))
+    token = _reviewed_digests.set(pins)
+    try:
+        yield
+    finally:
+        _reviewed_digests.reset(token)
+
+
 def parse_image(value, *, pinned=False):
     if not isinstance(value, str):
         raise ValueError("Expected an explicit supported image reference.")
@@ -60,7 +77,8 @@ def parse_image(value, *, pinned=False):
         repo = "library/" + repo
     if not repo.startswith("docker.io/"):
         repo = "docker.io/" + repo
-    if repo not in catalog()[0]["repositories"]:
+    if repo not in catalog()[0]["repositories"] and not (
+            is_digest and repo + "@" + version in _reviewed_digests.get()):
         raise ValueError("Image repository not supported by this demo runner.")
     return repo, version, is_digest
 
@@ -296,6 +314,10 @@ def catalog():
     return data, digest(raw)
 
 
+def public_coordinate(key):
+    return isinstance(key, str) and bool(re.fullmatch(r"[A-Z][A-Z0-9_]{0,48}_(HOST|PORT)", key))
+
+
 def validate_settings(settings, implicit):
     """Only public dependency coordinates and ephemeral data directories."""
     if not isinstance(settings, dict) or set(settings) != {"environment", "volumes"}:
@@ -304,8 +326,7 @@ def validate_settings(settings, implicit):
     if not isinstance(env, dict) or len(env) > 16:
         raise ValueError("Invalid dependency coordinates.")
     for key, value in env.items():
-        if (not isinstance(key, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,48}_(HOST|PORT)", key)
-                or not isinstance(value, str)):
+        if not public_coordinate(key) or not isinstance(value, str):
             raise ValueError("Only public host and port settings are supported.")
         if key.endswith("_HOST"):
             if not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", value):

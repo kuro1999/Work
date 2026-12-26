@@ -446,7 +446,7 @@ def summarize_operator_result(path, root, binding):
     }
 
 
-def review_project(generated, evidence, checksum, *, primary=None, refs=None):
+def review_project(generated, evidence, checksum, *, primary=None, refs=None, requirements_link=None):
     """Return a bound offline report. Experiments also require a design hypothesis."""
     from .artifacts import canonical_file
     from .demo_policy import OFFLINE_POLICY, assess_project, finding, project_resources
@@ -458,6 +458,10 @@ def review_project(generated, evidence, checksum, *, primary=None, refs=None):
     try:
         config = yaml.load(raw, Loader=UniqueLoader)
         findings = assess_project(config, evidence, local_port)
+        if not findings and requirements_link:
+            from .requirements_link import matches
+            if not matches(config, requirements_link):
+                findings.append(finding("requirements_mismatch", "Match the reviewed service requirements.", retryable=True))
         if not findings and primary is not None:
             main = next(s for s in config["services"].values() if "ports" in s)
             if main["image"] != primary:

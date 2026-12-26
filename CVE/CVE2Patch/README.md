@@ -286,3 +286,60 @@ interrompono la procedura. Nessun esito autorizza un avvio. Il rapporto non è u
 Compose, un bundle tecnico o un profilo health. Gli esperimenti supervisionati
 restano separati e richiedono tutti gli input approvati già previsti. Usare il
 checkout originale per consultare esperimenti legati alle vecchie impronte.
+
+### Collegare l'analisi alle evidenze di una demo mantenuta
+
+Usare la directory originale restituita da `--demo --requirements`. Il controllo
+seguente legge la scheda, la proposta e la revisione, ricalcola il rapporto con
+il catalogo locale e verifica prodotto, versione e impronte. Non avvia OpenCode
+o Docker e non modifica la workspace.
+
+```bash
+python3 pipeline.py --demo --check-requirements "$WORKSPACE" \
+  --product "$PRODUCT" --release "$RELEASE"
+```
+
+Un rapporto valido termina con codice 0. Leggere sempre lo stato. `unsupported`
+segnala vincoli incompatibili, compresi nomi di configurazione non rappresentabili.
+`operator_evidence_required` richiede la verifica umana dei dati mancanti.
+L'elenco dei blocchi è preliminare. Un riferimento proposto fuori catalogo resta
+da risolvere con una scelta indipendente. Il controllo non accerta manutenzione,
+provenienza, compatibilità funzionale o autenticità delle dichiarazioni.
+Le impronte controllano la coerenza dei file, non sono firme.
+
+Per una demo mantenuta esaminare le ipotesi e risolvere le lacune prima della
+conferma. Conservare separatamente le evidenze dell'operatore. I bundle tecnici
+restano obbligatori. Per un'immagine fuori catalogo già disponibile localmente
+occorre un riferimento Docker Hub canonico con namespace e digest SHA256 completo,
+verificato dall'operatore. L'inspector richiede in questo caso l'opzione
+`--reviewed-maintained-pin` insieme a `--image` con il riferimento esatto.
+L'opzione riguarda solo l'ispezione statica. L'approvazione per il design
+è circoscritta all'esperimento collegato. Altri tag o digest restano esclusi.
+
+Esempio per due servizi. Le variabili rappresentano input indipendenti
+dell'operatore. Verificare personalmente l'hash della proposta prima di passarlo
+a `--confirm-requirements`. La conferma attesta la revisione delle lacune e
+delle immagini mantenute per la progettazione.
+
+```bash
+python3 pipeline.py --experiment "$EXPERIMENT" --design \
+  --product "$PRODUCT" --release "$RELEASE" \
+  --requirements-workspace "$WORKSPACE" --confirm-requirements "$REVIEWED_SHA256" \
+  --service "$PRIMARY" --operator-reviewed-image "$APP_IMAGE" --image-evidence "$APP_BUNDLE" \
+  --service "$DEPENDENCY" --operator-reviewed-image "$DEP_IMAGE" --additional-image-evidence "$DEP_BUNDLE"
+```
+
+Per un servizio omettere l'ultima riga e la barra di continuazione precedente.
+Ogni servizio richiede un'immagine distinta e un bundle, nello stesso ordine,
+con il principale per primo. La selezione dell'operatore prevale sulle ipotesi
+dell'agente. Sono archiviati i tre documenti originali e la corrispondenza tra
+servizi, immagini ed evidenze. Il designer riceve i vincoli strutturati, senza
+i testi liberi della vecchia sessione. La revisione e il controllo prima del
+setup verificano servizi, dipendenze, immagini, nomi di configurazione e risorse.
+La valutazione semantica dei testi su storage e controlli rimane indipendente.
+
+Nessun avvio automatico. Restano necessari l'approvazione separata del Compose,
+i digest e il profilo funzionale. Le limitazioni sulle configurazioni pubbliche,
+sui segreti e sulle verifiche di versione restano in vigore. I percorsi senza
+collegamento conservano il catalogo esistente. Per i vecchi esperimenti usare
+il checkout di origine. Questa integrazione riguarda solo le demo mantenute.

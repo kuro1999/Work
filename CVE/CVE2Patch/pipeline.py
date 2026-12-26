@@ -144,7 +144,8 @@ def run_demo_design_flow(workspace: Path, args, *, experiment=None):
         if project:
             evidence = {image: pair[0] for image, pair in broker.images.items()}
             report = review_project(broker.generated, evidence, broker.bundle_sha256,
-                                    primary=images[0] if required else None, refs=refs)
+                                    primary=images[0] if required else None, refs=refs,
+                                    requirements_link=opts.get("requirements_link"))
             write_new(broker.pipeline / "review_result.json", json_bytes(report))
         else:
             _review_demo(root, images, profile, source)
@@ -238,6 +239,8 @@ def main(argv=None):
         action="store_true",
         help="Avvia o riprende la progettazione, poi effettua la review offline.",
     )
+    actions.add_argument("--check-requirements", type=Path, metavar="WORKSPACE",
+                         help="Check offline evidence gaps for a maintained demo without starting the agent.")
     actions.add_argument("--requirements", action="store_true",
                          help="Analisi offline dei requisiti di una demo mantenuta, senza immagini preapprovate.")
     actions.add_argument("--review", action="store_true")
@@ -282,6 +285,18 @@ def main(argv=None):
 
     args = parser.parse_args(argv)
 
+    if args.check_requirements:
+        permitted = {"demo", "check_requirements", "product", "release"}
+        if (not args.demo or not args.product or not args.release or
+                any(v not in (False, None, []) for k, v in vars(args).items() if k not in permitted)):
+            parser.error("Use --demo --check-requirements WORKSPACE --product PRODUCT --release RELEASE")
+        from environment_pipeline.requirements_link import checklist
+        try:
+            result = checklist(args.check_requirements, args.product, args.release)
+        except (OSError, ValueError, RecursionError) as exc:
+            parser.exit(1, f"Invalid requirements: {exc}\n")
+        print(json.dumps(result, indent=2))
+        return
     if args.requirements:
         permitted = {"demo", "requirements", "product", "release", "brief"}
         if (not args.demo or any(v not in (False, None, []) for k, v in vars(args).items() if k not in permitted)

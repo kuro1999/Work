@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 from .artifacts import canonical_file, digest, exists, json_bytes, unique_json, write_new
-from .demo_policy import OFFLINE_POLICY, catalog
+from .demo_policy import OFFLINE_POLICY, catalog, reviewed_demo_images
 from .image_inspector import validate_bundle
 
 SCHEMA = "supervised_demo_experiment_v1"
@@ -35,7 +35,7 @@ def external(path, work=None):
 
 def source_fingerprint():
     root = Path(__file__).resolve().parents[1]
-    files = ("pipeline.py", "environment_pipeline/requirements.py", "environment_pipeline/experiment_workflow.py",
+    files = ("pipeline.py", "environment_pipeline/requirements_link.py", "environment_pipeline/requirements.py", "environment_pipeline/experiment_workflow.py",
              "environment_pipeline/__init__.py", "environment_pipeline/_script.py",
              "environment_pipeline/store.py", "environment_pipeline/results.py",
              "environment_pipeline/artifacts.py", "environment_pipeline/runtime_checks.py", "lab/__init__.py",
@@ -109,6 +109,9 @@ class Store:
             if self.events.resolve(strict=True) != self.events:
                 raise ValueError("Noncanonical event directory.")
             self.refresh()
+            images = self.config["images"] if self.config.get("requirements_link") else []
+            self.scope = reviewed_demo_images(images)
+            self.scope.__enter__()
             return self
         except BaseException:
             os.close(self.fd)
@@ -116,6 +119,7 @@ class Store:
             raise
 
     def __exit__(self, *exc):
+        self.scope.__exit__(*exc)
         os.close(self.fd)
 
     def refresh(self):
@@ -164,6 +168,11 @@ class Store:
             if digest(raw) != checksum:
                 raise ValueError("Frozen dependency evidence changed.")
             bundles.append(validate_bundle(unique_json(raw)))
+        for name, checksum in self.config.get("requirements_files", {}).items():
+            if name not in ("requirements.json", "requirements_input.txt", "requirements_review.json"):
+                raise ValueError("Unknown frozen requirements file.")
+            if digest(canonical_file(self.root / name)) != checksum:
+                raise ValueError("Frozen requirements changed.")
         return bundles
 
     def remaining(self, key):
@@ -179,6 +188,7 @@ class Store:
     def summary(self):
         return {"experiment": str(self.root), "experiment_id": self.config["experiment_id"],
                 "backend": self.config["backend"], "budgets": self.config["budgets"],
+                "requirements_files": self.config.get("requirements_files"),
                 **self.state, "execution_authorized": False}
 
 

@@ -19,7 +19,7 @@ if __name__ == "__main__" and not __package__:
     from _script import script_package
     __package__ = script_package()
 
-from .demo_policy import DIGEST, parse_image, validate_settings
+from .demo_policy import DEMO_PIN, reviewed_demo_images, DIGEST, parse_image, validate_settings
 from .artifacts import digest, json_bytes, small_regular, unique_json, write_new
 
 SCHEMA = "technical_image_evidence_v1"
@@ -304,6 +304,8 @@ def main(argv=None):
                    help="Explicitly approve primary GID 0 for the selected non-root account.")
     p.add_argument("--project-settings", type=Path,
                    help="Operator JSON with public dependency coordinates and ephemeral data paths.")
+    p.add_argument("--reviewed-maintained-pin", action="store_true",
+                   help="Confirm independent review of this exact maintained demo digest for static inspection.")
     p.add_argument("--docker-sudo", action="store_true")
     args = p.parse_args(argv)
     if os.geteuid() == 0:
@@ -320,9 +322,12 @@ def main(argv=None):
             settings = unique_json(small_regular(args.project_settings))
             if not isinstance(settings, dict):
                 raise ValueError("Expected project settings object.")
-        bundle = collect(args.image, args.allow_evidence, args.approve_user,
-                         args.allow_writable_rootfs, lambda *cmd: bounded_call(prefix, *cmd),
-                         allow_root_group=args.allow_root_group, settings=settings)
+        if args.reviewed_maintained_pin and not DEMO_PIN.fullmatch(args.image):
+            raise ValueError("Expected a canonical maintained demo digest.")
+        with reviewed_demo_images([args.image] if args.reviewed_maintained_pin else []):
+            bundle = collect(args.image, args.allow_evidence, args.approve_user,
+                             args.allow_writable_rootfs, lambda *cmd: bounded_call(prefix, *cmd),
+                             allow_root_group=args.allow_root_group, settings=settings)
         raw = json_bytes(bundle)
         if len(raw) > 65536:
             raise ValueError("Evidence bundle exceeds review size limit.")

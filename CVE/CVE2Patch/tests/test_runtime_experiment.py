@@ -131,6 +131,149 @@ class ExperimentTests(unittest.TestCase):
         with exp.Store(self.exp) as s:
             return copy.deepcopy(s.state)
 
+    def linked_inputs(self, multi=False, **changes):
+        from environment_pipeline.prepare_environment_input import INPUT_REL, GENERATED_REL
+        from environment_pipeline.requirements import analyze
+        from tests.test_requirements import service
+        source = self.root / ("CVE2Patch-agent-test." + uuid.uuid4().hex)
+        (source / GENERATED_REL).mkdir(parents=True)
+        (source / INPUT_REL).write_text("Maintained demo")
+        app = dict(service(), **changes)
+        services = {"cache": app}
+        if multi:
+            app["depends_on"] = ["db"]
+            services["db"] = service()
+        doc = dict(schema_version=1, primary="cache", services=services, missing_evidence=["image"])
+        def designer(root, prompt, timeout):
+            (root / GENERATED_REL / "requirements.json").write_bytes(json_bytes(doc))
+        prepared = SimpleNamespace(workspace=source, input_path=source / INPUT_REL)
+        with patch("environment_pipeline.requirements.prepare_environment", return_value=prepared):
+            result = analyze("redis:redis", "8.12.2", None, designer, lambda: None)
+        return dict(requirements_workspace=source, service=list(services),
+                    confirm_requirements=result["requirements_sha256"])
+
+    def test_requirements_bound_through_approval(self):
+        opts = self.linked_inputs()
+        self.assertEqual(self.initial(**opts)["phase"], "awaiting_operator_approval")
+        self.assertIn("Vincoli verificati", self.prompts[0])
+        self.assertEqual(digest((self.exp / "requirements.json").read_bytes()), opts["confirm_requirements"])
+        self.backend.mode = "ok"
+        self.assertEqual(self.approve()["phase"], "runtime_validated")
+        approval = json.loads((self.exp / "rounds/001/operator_approval.json").read_bytes())
+        self.assertEqual(approval["requirements_files"]["requirements.json"], opts["confirm_requirements"])
+
+    def test_requirements_external_pin_scope(self):
+        from environment_pipeline.demo_policy import parse_image, catalog
+        checksum = catalog()[1]
+        pin = "docker.io/example/maintained-demo@sha256:" + "a" * 64
+        item = bundle()
+        item["metadata"].update(image=pin, repo_digests=[pin])
+        self.bundle.write_bytes(json_bytes(item))
+        with self.assertRaises(ValueError):
+            parse_image(pin)
+        state = self.initial([(candidate(image=pin), hypothesis())],
+                             operator_reviewed_image=[pin], **self.linked_inputs())
+        self.assertEqual(state["phase"], "awaiting_operator_approval")
+        with exp.Store(self.exp) as store:
+            store.check_inputs()
+            self.assertTrue(parse_image(pin)[2])
+            for bad in (pin[:-1] + "b", "docker.io/example/maintained-demo:1"):
+                with self.assertRaises(ValueError):
+                    parse_image(bad)
+        with self.assertRaises(ValueError):
+            parse_image(pin)
+        self.assertEqual(catalog()[1], checksum)
+        self.profile.write_bytes(json_bytes({"readiness": [{"kind": "http", "port": 16379,
+                "path": "/health", "status": 200, "json_fields": {"version": "8.12.2"}}]}))
+        self.backend.mode = "ok"
+        self.assertEqual(self.approve(image_digest=pin)["phase"], "runtime_validated")
+
+    def test_requirements_external_tag_rejected(self):
+        tag = "docker.io/example/maintained-demo:1"
+        with self.assertRaises(ValueError):
+            self.initial(operator_reviewed_image=[tag], **self.linked_inputs())
+        self.assertFalse(self.workspaces)
+
+    def test_requirements_tamper_before_approval(self):
+        self.initial(**self.linked_inputs())
+        (self.exp / "requirements.json").write_bytes(b"{}")
+        with self.assertRaisesRegex(ValueError, "Frozen requirements"):
+            self.approve()
+        self.assertFalse(self.backend.calls)
+        self.assertEqual(self.state()["used"]["runtime_attempts"], 0)
+
+    def test_requirements_missing_service(self):
+        with self.assertRaisesRegex(ValueError, "Bind each"):
+            self.initial(**self.linked_inputs(multi=True))
+        self.assertFalse(self.exp.exists())
+
+    def test_requirements_multiservice(self):
+        opts = self.linked_inputs(multi=True)
+        other = self.root / "other.json"
+        value = bundle()
+        value["metadata"]["image"] = IMAGE + "2"
+        other.write_bytes(json_bytes(value))
+        spec, h = self.project_case()
+        spec["services"]["cache"] = spec["services"].pop("app")
+        spec["services"]["db"]["image"] = IMAGE + "2"
+        state = self.initial([(spec, h)], additional_image_evidence=[other],
+                             operator_reviewed_image=[IMAGE, IMAGE + "2"], **opts)
+        self.assertEqual(state["phase"], "awaiting_operator_approval")
+        self.profile.write_bytes(json_bytes(self.dependency_profile()))
+        self.backend.mode = "ok"
+        self.assertEqual(self.approve(additional_image_digest=[PIN])["phase"], "runtime_validated")
+
+    def test_requirements_mismatch_design(self):
+        wrong = candidate()
+        wrong["services"]["other"] = wrong["services"].pop("cache")
+        state = self.initial([(wrong, hypothesis())], max_attempts=1, **self.linked_inputs())
+        self.assertEqual(state["phase"], "stopped")
+        self.assertIn("requirements_mismatch", (self.workspaces[0] / PIPELINE_REL / "review_result.json").read_text())
+
+    def test_requirements_unsupported_configuration(self):
+        with self.assertRaisesRegex(ValueError, "configuration_not_supported"):
+            self.initial(**self.linked_inputs(configuration=["DEMO_UNKNOWN"]))
+        self.assertFalse(self.workspaces)
+
+    def test_requirements_read_only_checklist(self):
+        opts = self.linked_inputs(multi=True, configuration=["PUBLIC_HOST", "OTHER_PARAM"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), patch("pipeline.run_designer") as designer:
+            pipeline.main(["--demo", "--check-requirements", str(opts["requirements_workspace"]),
+                           "--product", "redis:redis", "--release", "8.12.2"])
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["state"], "unsupported")
+        self.assertEqual([b["resource"] for b in result["blockers"]], ["OTHER_PARAM"])
+        self.assertFalse(result["execution_authorized"])
+        designer.assert_not_called()
+
+    def test_requirements_missing_coordinates(self):
+        with self.assertRaisesRegex(ValueError, "configuration outside"):
+            self.initial(**self.linked_inputs(configuration=["CACHE_HOST"]))
+        self.assertFalse(self.workspaces)
+
+    def test_requirements_review_tampering(self):
+        opts = self.linked_inputs()
+        path = opts["requirements_workspace"] / PIPELINE_REL / "requirements_review.json"
+        path.write_text("{}")
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            self.initial(**opts)
+        self.assertFalse(self.exp.exists())
+
+    def test_requirements_forbidden(self):
+        with self.assertRaisesRegex(ValueError, "outside demo policy"):
+            self.initial(**self.linked_inputs(capabilities=["host_mount"]))
+        self.assertFalse(self.exp.exists())
+
+    def test_requirements_wrong_release_or_digest(self):
+        opts = self.linked_inputs()
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            self.initial(release="8.12.3", **opts)
+        opts["confirm_requirements"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            self.initial(**opts)
+        self.assertFalse(self.exp.exists())
+
     def test_initial_hypothesis_awaits_approval(self):
         state = self.initial()
         self.assertEqual(state["phase"], "awaiting_operator_approval")
