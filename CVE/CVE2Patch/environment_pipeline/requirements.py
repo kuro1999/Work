@@ -14,9 +14,17 @@ Schema esatto (sostituisci i segnaposto):
 "checks":[],"assumptions":[]}},"missing_evidence":[]}
 Ripeti lo stesso schema per ciascun servizio. Usa nomi semplici e dipendenze
 dirette senza cicli. image è una proposta con tag esplicito, oppure null se ignota.
-capabilities elenca i nomi delle capacità necessarie anche se non supportate.
-configuration elenca solo nomi di parametri senza valori. storage e checks
-descrivono in parole i dati da conservare e i segnali funzionali osservabili.
+capabilities elenca solo le capacità indispensabili, anche se non supportate.
+configuration elenca solo i nomi dei parametri da impostare esplicitamente
+per soddisfare requisiti indispensabili, senza valori. Se non occorrono
+impostazioni esplicite, usa configuration: []. Non elencare tutte le opzioni
+configurabili del prodotto. Se un parametro o una capacità è indispensabile,
+non ometterlo anche se non supportato. Non presumere che i default siano adatti:
+descrivi in assumptions le opzioni facoltative e i default ipotizzati; indica
+in missing_evidence le verifiche indipendenti necessarie per confermarli.
+Dichiara application_configuration quando serve configurazione esplicita.
+storage e checks descrivono in parole i dati da conservare e i segnali
+funzionali osservabili.
 Tutte le liste contengono stringhe brevi. Distingui ipotesi e informazioni mancanti.
 Nessun segreto, script, comando, Compose o richiesta di avvio. Nessuna verifica eseguita.
 Capacità note (non autorizzano alcuna azione): """

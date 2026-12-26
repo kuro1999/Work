@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import pipeline
-from environment_pipeline import requirements as req
+from environment_pipeline import requirements as req, requirements_link
 from environment_pipeline.demo_policy import catalog
 from environment_pipeline.prepare_environment_input import AGENT_PATH, GENERATED_REL, PLUGIN_REL
 
@@ -102,6 +102,30 @@ class RequirementsTests(unittest.TestCase):
             self.assertEqual(revoke.call_count, 2)
             self.assertEqual(prompts[0], prompts[1])
             self.assertEqual(catalog()[1], before)
+
+    def test_optional_configuration_is_descriptive_and_mandatory_block_is_preserved(self):
+        self.app.update(image=None, assumptions=["Parametro facoltativo OPTIONAL_SETTING"],
+                        capabilities=["default_entrypoint"])
+        self.data["missing_evidence"] = ["Confermare i default tramite documentazione"]
+
+        def designer(root, prompt, timeout):
+            self.assertIn("parametri da impostare esplicitamente", prompt)
+            self.assertIn("configuration: []", prompt)
+            self.assertIn("non ometterlo anche se non supportato", prompt)
+            (root / GENERATED_REL / "requirements.json").write_text(json.dumps(self.data))
+
+        with tempfile.TemporaryDirectory() as home, patch.object(Path, "home", return_value=Path(home)):
+            report = req.analyze("demo:first", "1.0", None, designer, lambda: None)
+            checklist = requirements_link.checklist(Path(report["workspace"]), "demo:first", "1.0")
+            self.assertEqual(checklist["state"], "operator_evidence_required")
+            self.assertEqual(checklist["blockers"], [])
+            self.assertFalse(checklist["execution_authorized"])
+            self.app.update(configuration=["DEMO_UNKNOWN"], capabilities=["application_configuration"])
+            report = req.analyze("demo:first", "1.0", None, designer, lambda: None)
+            checklist = requirements_link.checklist(Path(report["workspace"]), "demo:first", "1.0")
+            self.assertEqual(checklist["state"], "unsupported")
+            self.assertEqual(checklist["blockers"][0]["code"], "configuration_not_supported")
+            self.assertFalse(checklist["execution_authorized"])
 
     def test_no_runtime_options(self):
         with patch("pipeline.os.geteuid", return_value=1000), contextlib.redirect_stderr(io.StringIO()):

@@ -268,6 +268,13 @@ la proposta `generated/requirements.json` e la valutazione `requirements_review.
 Il designer può descrivere servizi, dipendenze, nomi di parametri, storage,
 controlli funzionali, ipotesi e informazioni mancanti prima della selezione
 delle immagini. I campi descrittivi sono dati non fidati e non vengono eseguiti.
+`configuration` contiene soltanto i parametri indispensabili da impostare
+esplicitamente; `capabilities` contiene soltanto le capacità indispensabili,
+anche se non supportate. Le opzioni facoltative e i default ipotizzati vanno
+in `assumptions`, con le verifiche ancora necessarie in `missing_evidence`.
+Una lista di configurazione vuota non prova la compatibilità dei default.
+La revisione indipendente e tutti i controlli restano obbligatori. Per usare
+il prompt aggiornato, creare una nuova analisi senza modificare i file archiviati.
 Il rapporto controlla la forma e il grafo, confronta le immagini proposte e
 le capacità dichiarate con il catalogo e conserva i rilievi. La semantica dei
 parametri, dello storage e dei controlli resta da verificare.
