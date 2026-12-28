@@ -13,6 +13,7 @@ import sys
 from environment_pipeline.demo_policy import BUDGETS, parse_image
 from environment_pipeline.prepare_environment_input import (
     prepare_environment,
+    documentary_input_report,
     PreparationUsageError,
 )
 
@@ -224,7 +225,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, epilog="Per esperimenti persistenti: --experiment DIRECTORY --help")
 
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--cve", type=str.upper)
+    mode.add_argument("--cve", type=str.upper,
+                      help="Solo identificativo: audit documentale offline; --design resta esplicito.")
     mode.add_argument("--demo", action="store_true")
     mode.add_argument("--workspace", type=Path)
 
@@ -284,6 +286,19 @@ def main(argv=None):
     )
 
     args = parser.parse_args(argv)
+
+    # Bare CVE invocation is an operator-only input audit. Other explicit
+    # actions retain their original semantics and permission checks.
+    if args.cve and all(v in (False, None, []) for k, v in vars(args).items()
+                        if k not in {"cve", "csv"}):
+        try:
+            result = documentary_input_report(args.csv or DEFAULT_CSV, args.cve)
+        except (OSError, ValueError, UnicodeError, csv.Error) as exc:
+            parser.exit(1, f"ERRORE audit input: {exc}\n")
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        if result["status"] != "input_checked":
+            parser.exit(2)
+        return
 
     if args.check_requirements:
         permitted = {"demo", "check_requirements", "product", "release"}

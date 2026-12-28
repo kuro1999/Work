@@ -200,6 +200,26 @@ I branch remoti possono cambiare.
 - https://falco.org/docs/concepts/event-sources/kernel/tuning/
 - https://falco.org/docs/supported-doc-versions/
 
+## Environment Pipeline · Controllo documentale dell’input
+
+Da `CVE/CVE2Patch`, `python3 pipeline.py --cve CVE-XXXX-XXXXX` (sostituire
+l'identificativo) effettua un controllo offline del `output/initial_pool.csv`.
+È possibile specificare un CSV alternativo con `--csv`. Il nuovo comportamento
+sostituisce la sola preparazione implicita della workspace quando non si indica
+alcuna azione; i percorsi espliciti e le approvazioni operative restano invariati.
+
+Il controllo per l'operatore valuta `cve_id`, `description`, `vulnerable_cpe`,
+`platform_basis` e `references`. Produce JSON su stdout con SHA-256 del CSV,
+stato dei campi, conteggi e codici dei rilievi. Non esporta i dettagli tecnici o
+le URL nella workspace del modello, non consulta i link, non sceglie prodotti
+ambigui, non invoca OpenCode o Docker e non modifica il dataset.
+
+`input_checked` (exit 0) indica che i controlli formali sono superati; non prova
+correttezza, sicurezza o fattibilità operativa. `review_required` (exit 2)
+indica una lacuna o un'ambiguità da esaminare dall'operatore. Un errore di lettura
+o di formato CSV non gestibile termina con exit 1. L'audit non è una valutazione
+finale dell'agente e non autorizza un deployment.
+
 ## Environment Pipeline · Esperimenti di demo mantenute
 
 Il controller persistente tratta un singolo servizio come un progetto con una sola voce in `services`. Per vedere le opzioni disponibili dalla directory `CVE/CVE2Patch` eseguire `python3 pipeline.py --experiment DIRECTORY --help`. La progettazione e la revisione restano offline. La revisione non autorizza il deployment.

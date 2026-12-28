@@ -6,12 +6,14 @@ L'agente riceve soltanto il file di output. Nessuna chiamata di rete o a Docker.
 """
 import argparse
 import csv
+import io
 import json
 import re
 import uuid
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Optional
+from urllib.parse import urlsplit
 
 if __name__ == "__main__" and not __package__:
     from _script import script_package
@@ -173,6 +175,120 @@ def products(row):
         if TOKEN.fullmatch(vendor) and TOKEN.fullmatch(product):
             result.add(f"{vendor}:{product}")
     return sorted(result)
+
+
+DOCUMENTARY_COLUMNS = (
+    "cve_id", "description", "vulnerable_cpe", "platform_basis", "references",
+)
+
+
+def _documentary_list(raw):
+    """Return a shape status and entries, without accessing any resources."""
+    if not raw or not raw.strip():
+        return "missing", []
+    try:
+        value = json.loads(raw)
+    except (ValueError, RecursionError):
+        return "invalid", []
+    if not isinstance(value, list) or any(
+            not isinstance(item, str) or not item.strip() for item in value):
+        return "invalid", []
+    return ("present" if value else "missing"), value
+
+
+def _web_reference(value):
+    try:
+        parsed = urlsplit(value)
+        return parsed.scheme in {"https", "http"} and bool(parsed.hostname)
+    except ValueError:
+        return False
+
+
+def documentary_input_report(csv_path: Path, case_id: str) -> dict:
+    """Operator-only, offline audit of five fields; never an agent input.
+
+    Return field states and counts, not vulnerability descriptions, version
+    strings or reference URLs. Do not select among ambiguous products.
+    """
+    case_id = case_id.upper()
+    if not CASE.fullmatch(case_id):
+        raise ValueError("Identificativo del caso non valido.")
+    raw = csv_path.read_bytes()
+    report = {
+        "schema_version": 1,
+        "cve_id": case_id,
+        "source": {"filename": csv_path.name, "sha256": digest(raw)},
+        "status": "review_required",
+        "fields": {name: {"state": "not_assessed"} for name in DOCUMENTARY_COLUMNS},
+        "findings": [],
+        "limitations": "Controllo documentale; nessuna verifica semantica o di rete.",
+        "deployment": "not_executed",
+    }
+
+    def issue(code, field):
+        report["findings"].append({"code": code, "field": field})
+
+    reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+    headers = reader.fieldnames or []
+    if len(set(headers)) != len(headers):
+        issue("duplicate_csv_header", None)
+        return report
+    absent = [name for name in DOCUMENTARY_COLUMNS if name not in headers]
+    if absent:
+        for name in absent:
+            report["fields"][name] = {"state": "missing_column"}
+            issue("missing_column", name)
+        return report
+    matches = [row for row in reader if (row.get("cve_id") or "").upper() == case_id]
+    report["matched_rows"] = len(matches)
+    if len(matches) != 1:
+        issue("case_not_found" if not matches else "duplicate_case", "cve_id")
+        return report
+    row = matches[0]
+    if None in row or any(value is None for value in row.values()):
+        issue("malformed_row", None)
+        return report
+
+    fields = report["fields"]
+    fields["cve_id"] = {"state": "present"}
+    description = row["description"].strip()
+    fields["description"] = {"state": "present" if description else "missing"}
+    if not description:
+        issue("missing_description", "description")
+    platform = row["platform_basis"].strip()
+    fields["platform_basis"] = {"state": "present" if platform in PLATFORMS else
+                                ("invalid" if platform else "missing")}
+    if platform not in PLATFORMS:
+        issue("platform_unconfirmed", "platform_basis")
+
+    state, cpes = _documentary_list(row["vulnerable_cpe"])
+    fields["vulnerable_cpe"] = {"state": state, "entries": len(cpes)}
+    if state == "present":
+        if any(len(re.split(r"(?<!\\):", entry)) != 13 or
+               not entry.startswith("cpe:2.3:") for entry in cpes):
+            fields["vulnerable_cpe"]["state"] = "invalid"
+            issue("invalid_cpe_shape", "vulnerable_cpe")
+        else:
+            candidate_count = len(products(row))
+            fields["vulnerable_cpe"]["application_candidate_count"] = candidate_count
+            if candidate_count != 1:
+                issue("ambiguous_product" if candidate_count else "no_application_candidate",
+                      "vulnerable_cpe")
+    else:
+        issue(state + "_cpe_list", "vulnerable_cpe")
+
+    state, refs = _documentary_list(row["references"])
+    fields["references"] = {"state": state, "entries": len(refs),
+                            "verification": "not_fetched"}
+    if state == "present" and not all(_web_reference(item) for item in refs):
+        fields["references"]["state"] = "invalid"
+        issue("invalid_reference_shape", "references")
+    elif state != "present":
+        issue(state + "_reference_list", "references")
+
+    if not report["findings"]:
+        report["status"] = "input_checked"
+    return report
 
 
 class PreparationUsageError(ValueError):

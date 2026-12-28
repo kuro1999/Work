@@ -1,0 +1,152 @@
+import contextlib
+import csv
+import hashlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import pipeline
+from environment_pipeline.prepare_environment_input import (
+    DOCUMENTARY_COLUMNS, PreparationResult, documentary_input_report,
+)
+
+
+CASE = "CVE-2000-99999"
+ENTRY = "cpe:2.3:a:example:widget:*:*:*:*:*:*:*:*"
+OTHER = "cpe:2.3:a:example:gadget:*:*:*:*:*:*:*:*"
+OS_ENTRY = "cpe:2.3:o:example:system:*:*:*:*:*:*:*:*"
+
+
+class DocumentaryInputTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "sample.csv"
+        self.row = {"cve_id": CASE, "description": "Synthetic record",
+                    "vulnerable_cpe": json.dumps([ENTRY]), "platform_basis": "linux_direct",
+                    "references": json.dumps(["https://example.invalid/advisory"])}
+
+    def write(self, rows=None, columns=DOCUMENTARY_COLUMNS):
+        with self.path.open("w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=columns)
+            writer.writeheader()
+            for row in [self.row] if rows is None else rows:
+                writer.writerow({k: row[k] for k in columns})
+
+    def audit(self, case=CASE):
+        return documentary_input_report(self.path, case)
+
+    def assertFinding(self, report, code):
+        self.assertIn(code, [x["code"] for x in report["findings"]])
+        self.assertEqual(report["status"], "review_required")
+
+    def test_complete_reproducible_and_redacted(self):
+        self.write()
+        original = self.path.read_bytes()
+        result = self.audit(CASE.lower())
+        self.assertEqual(result["status"], "input_checked")
+        self.assertEqual(result, self.audit())
+        self.assertEqual(set(result["fields"]), set(DOCUMENTARY_COLUMNS))
+        self.assertEqual(result["source"]["sha256"], hashlib.sha256(original).hexdigest())
+        self.assertEqual(original, self.path.read_bytes())
+        self.assertEqual(result["deployment"], "not_executed")
+        output = json.dumps(result)
+        for value in (ENTRY, "Synthetic record", "https://example.invalid/advisory"):
+            self.assertNotIn(value, output)
+
+    def test_ambiguous_and_duplicates(self):
+        self.row["vulnerable_cpe"] = json.dumps([ENTRY, ENTRY, OTHER])
+        self.write()
+        result = self.audit()
+        self.assertFinding(result, "ambiguous_product")
+        self.assertEqual(result["fields"]["vulnerable_cpe"]["application_candidate_count"], 2)
+
+    def test_no_application_candidate(self):
+        self.row["vulnerable_cpe"] = json.dumps([OS_ENTRY])
+        self.write()
+        self.assertFinding(self.audit(), "no_application_candidate")
+
+    def test_empty_and_malformed_fields(self):
+        self.row.update(description=" ", vulnerable_cpe="{", platform_basis="unknown", references="[]")
+        self.write()
+        result = self.audit()
+        for code in ("missing_description", "invalid_cpe_list", "platform_unconfirmed", "missing_reference_list"):
+            self.assertFinding(result, code)
+
+    def test_non_web_references_and_invalid_cpe_shape(self):
+        self.row.update(vulnerable_cpe=json.dumps(["bad"]), references=json.dumps(["not a URL"]))
+        self.write()
+        result = self.audit()
+        self.assertFinding(result, "invalid_reference_shape")
+        self.assertFinding(result, "invalid_cpe_shape")
+
+    def test_absent_and_repeated_case(self):
+        self.write([])
+        self.assertFinding(self.audit(), "case_not_found")
+        self.write([self.row, self.row])
+        self.assertFinding(self.audit(), "duplicate_case")
+
+    def test_missing_and_duplicate_headers(self):
+        self.write(columns=DOCUMENTARY_COLUMNS[:-1])
+        self.assertFinding(self.audit(), "missing_column")
+        self.write(columns=DOCUMENTARY_COLUMNS + ("description",))
+        self.assertFinding(self.audit(), "duplicate_csv_header")
+
+    def test_invalid_identifier(self):
+        self.write()
+        with self.assertRaises(ValueError):
+            self.audit("not-a-case")
+
+    def test_bare_cve_is_offline_and_reports_json(self):
+        self.write()
+        stream = io.StringIO()
+        with patch.object(pipeline, "prepare_environment") as prepare, \
+             patch.object(pipeline, "run_designer") as designer, \
+             patch.object(pipeline, "run_supervised_setup") as runtime, \
+             contextlib.redirect_stdout(stream):
+            pipeline.main(["--cve", CASE, "--csv", str(self.path)])
+        self.assertEqual(json.loads(stream.getvalue())["status"], "input_checked")
+        prepare.assert_not_called()
+        designer.assert_not_called()
+        runtime.assert_not_called()
+
+    def test_bare_cve_review_required_exit(self):
+        self.write([])
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream), self.assertRaises(SystemExit) as exc:
+            pipeline.main(["--cve", CASE, "--csv", str(self.path)])
+        self.assertEqual(exc.exception.code, 2)
+        self.assertFinding(json.loads(stream.getvalue()), "case_not_found")
+
+
+    def test_explicit_demo_keeps_existing_dispatch(self):
+        workspace = Path(self.temp.name)
+        prepared = PreparationResult("demo", "design_workspace_ready", workspace / "input.txt", workspace)
+        with patch.object(pipeline, "documentary_input_report") as audit, \
+             patch.object(pipeline, "prepare_environment", return_value=prepared) as prepare, \
+             patch.object(pipeline, "run_designer") as designer, \
+             contextlib.redirect_stdout(io.StringIO()):
+            pipeline.main(["--demo", "--product", "example:widget", "--release", "1.0"])
+        audit.assert_not_called()
+        designer.assert_not_called()
+        self.assertTrue(prepare.call_args.kwargs["demo"])
+
+    def test_explicit_cve_preparation_keeps_existing_dispatch(self):
+        self.write()
+        workspace = Path(self.temp.name)
+        prepared = PreparationResult("dataset", "design_workspace_ready", workspace / "input.txt", workspace)
+        with patch.object(pipeline, "documentary_input_report") as audit, \
+             patch.object(pipeline, "prepare_environment", return_value=prepared) as prepare, \
+             patch.object(pipeline, "run_designer") as designer, \
+             contextlib.redirect_stdout(io.StringIO()):
+            pipeline.main(["--cve", CASE, "--csv", str(self.path), "--product", "example:widget"])
+        audit.assert_not_called()
+        designer.assert_not_called()
+        self.assertEqual(prepare.call_args.kwargs["case_id"], CASE)
+
+
+if __name__ == "__main__":
+    unittest.main()
