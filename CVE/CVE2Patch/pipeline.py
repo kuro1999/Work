@@ -72,16 +72,6 @@ def run_operator_workflow(workspace: Path, args=None, *, review=False, quiet=Fal
     subprocess.run(command, check=True, stdout=subprocess.DEVNULL if quiet else None)
 
 
-def run_supervised_setup(workspace: Path, args):
-    command = _operator_command("supervised_setup.py", workspace, args, (
-        "approved_compose", "image_digest", "health_profile", "receipt_file", "image_evidence",
-    ))
-    for flag in ("bounded_resources", "keep_running", "docker_sudo"):
-        if getattr(args, flag, False):
-            command.append("--" + flag.replace("_", "-"))
-    subprocess.run(command, check=True)
-
-
 def _review_demo(root, images, profile, evidence_path):
     """Keep the original single-service review CLI and its receipt format."""
     pipeline = root / PIPELINE_REL
@@ -219,32 +209,23 @@ def run_feedback(workspace: Path):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if "--experiment" in argv or any(arg.startswith("--experiment=") for arg in argv):
-        from environment_pipeline.experiment_workflow import main as experiment_main
-        return experiment_main(argv)
-    parser = argparse.ArgumentParser(description=__doc__, epilog="Per esperimenti persistenti: --experiment DIRECTORY --help")
+    parser = argparse.ArgumentParser(description=__doc__)
 
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--cve", type=str.upper,
                       help="Solo identificativo: audit documentale offline; --design resta esplicito.")
-    mode.add_argument("--demo", action="store_true")
     mode.add_argument("--workspace", type=Path)
 
     parser.add_argument("--csv", type=Path)
     parser.add_argument("--product")
     parser.add_argument("--release")
 
-    parser.add_argument("--brief", type=Path, help="Note pubbliche facoltative per --requirements.")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument(
         "--design",
         action="store_true",
         help="Avvia o riprende la progettazione, poi effettua la review offline.",
     )
-    actions.add_argument("--check-requirements", type=Path, metavar="WORKSPACE",
-                         help="Check offline evidence gaps for a maintained demo without starting the agent.")
-    actions.add_argument("--requirements", action="store_true",
-                         help="Analisi offline dei requisiti di una demo mantenuta, senza immagini preapprovate.")
     actions.add_argument("--review", action="store_true")
     actions.add_argument(
         "--decision",
@@ -252,25 +233,6 @@ def main(argv=None):
     )
     actions.add_argument("--operator-result", type=Path)
     actions.add_argument("--collect-readiness", type=Path)
-    actions.add_argument(
-        "--supervised-setup", action="store_true",
-        help="Avvia un demo mantenuto e approvato indipendentemente, usando un digest locale.",
-    )
-    parser.add_argument("--offline-project", action="store_true",
-                        help="Revisione offline del progetto anche con una sola immagine distinta.")
-    parser.add_argument("--additional-image-evidence", type=Path, action="append",
-                        help="Bundle aggiuntivo per progettazione e revisione esclusivamente offline.")
-    parser.add_argument("--image-evidence", type=Path, help="Bundle tecnico indipendente per demo design e setup.")
-    parser.add_argument("--max-evidence-requests", type=int, choices=range(1, BUDGETS["evidence_requests"] + 1),
-                        help="Solo demo design con bundle tecnico; default 3.")
-    parser.add_argument("--approved-compose", type=Path)
-    parser.add_argument("--image-digest")
-    parser.add_argument("--keep-running", action="store_true")
-    parser.add_argument("--docker-sudo", action="store_true",
-                        help="Solo setup operatore: Docker via sudo già autorizzato; non OpenCode.")
-    parser.add_argument("--max-attempts", type=int, choices=range(1, BUDGETS["structural_attempts"] + 1),
-                        help="Solo --demo --design: tentativi complessivi, default 3.")
-
     parser.add_argument(
         "--feedback",
         action="store_true",
@@ -300,71 +262,20 @@ def main(argv=None):
             parser.exit(2)
         return
 
-    if args.check_requirements:
-        permitted = {"demo", "check_requirements", "product", "release"}
-        if (not args.demo or not args.product or not args.release or
-                any(v not in (False, None, []) for k, v in vars(args).items() if k not in permitted)):
-            parser.error("Use --demo --check-requirements WORKSPACE --product PRODUCT --release RELEASE")
-        from environment_pipeline.requirements_link import checklist
-        try:
-            result = checklist(args.check_requirements, args.product, args.release)
-        except (OSError, ValueError, RecursionError) as exc:
-            parser.exit(1, f"Invalid requirements: {exc}\n")
-        print(json.dumps(result, indent=2))
-        return
-    if args.requirements:
-        permitted = {"demo", "requirements", "product", "release", "brief"}
-        if (not args.demo or any(v not in (False, None, []) for k, v in vars(args).items() if k not in permitted)
-                or os.geteuid() == 0):
-            parser.error("Usare da utente normale con --demo --requirements --product --release [--brief].")
-        from environment_pipeline.requirements import analyze
-        from environment_pipeline.experiment_workflow import revoke_sudo
-        try:
-            result = analyze(args.product, args.release, args.brief, run_designer, revoke_sudo)
-        except (OSError, ValueError, subprocess.SubprocessError, RecursionError) as exc:
-            parser.exit(1, f"Analisi offline interrotta: {exc}\n")
-        print(json.dumps(result, indent=2, ensure_ascii=False))
-        if result["state"] == "invalid":
-            parser.exit(1)
-        return
-    if args.brief is not None:
-        parser.error("--brief richiede --demo --requirements.")
     if (args.design or args.feedback) and os.geteuid() == 0:
         parser.error("Non eseguire le fasi agentiche come root.")
-    if (args.offline_project or args.additional_image_evidence) and not (
-            args.demo and args.design and args.image_evidence and not args.health_profile):
-        parser.error("La revisione progetto richiede --demo --design --image-evidence senza health profile.")
-    if args.max_evidence_requests is not None and not (args.demo and args.design and args.image_evidence):
-        parser.error("--max-evidence-requests richiede --demo --design --image-evidence.")
-    if args.image_evidence is not None and not ((args.demo and args.design) or
-                                                 (args.workspace and args.supervised_setup)):
-        parser.error("--image-evidence richiede --demo --design oppure --workspace --supervised-setup.")
-    if args.max_attempts is not None and not (args.demo and args.design):
-        parser.error("--max-attempts richiede --demo --design.")
-    if args.docker_sudo and not args.supervised_setup:
-        parser.error("--docker-sudo richiede --supervised-setup; non è disponibile all'agente.")
     if bool(args.decision) != bool(args.decision_file):
         parser.error("--decision e --decision-file devono essere utilizzati insieme.")
 
-    if args.supervised_setup:
-        if not args.workspace:
-            parser.error("--supervised-setup richiede --workspace.")
-        if not all((args.approved_compose, args.image_digest, args.health_profile, args.receipt_file)):
-            parser.error("--supervised-setup richiede --approved-compose, --image-digest, --health-profile e --receipt-file.")
-        if args.operator_reviewed_image:
-            parser.error("Il setup usa il digest indipendente, non --operator-reviewed-image.")
-    elif args.approved_compose or args.image_digest or args.keep_running:
-        parser.error("Le opzioni di setup richiedono --supervised-setup.")
-
-    if not args.supervised_setup and bool(args.collect_readiness) != bool(args.receipt_file):
+    if bool(args.collect_readiness) != bool(args.receipt_file):
         parser.error("--collect-readiness e --receipt-file devono essere utilizzati insieme.")
 
     review_options = bool(args.health_profile or args.operator_reviewed_image)
-    if review_options and not (args.design or args.review or args.operator_result or args.supervised_setup):
-        parser.error("Le opzioni di revisione richiedono --design, --review, --operator-result o --supervised-setup.")
+    if review_options and not (args.design or args.review or args.operator_result):
+        parser.error("Le opzioni di revisione richiedono --design, --review o --operator-result.")
 
-    if args.feedback and (args.design or args.decision or args.collect_readiness or args.supervised_setup):
-        parser.error("--feedback è utilizzabile da solo o con --review/--operator-result; eseguilo dopo il setup.")
+    if args.feedback and (args.design or args.decision or args.collect_readiness):
+        parser.error("--feedback è utilizzabile da solo o con --review/--operator-result; eseguilo dopo la revisione.")
 
     if args.workspace is not None:
         if args.csv or args.product or args.release:
@@ -373,8 +284,6 @@ def main(argv=None):
         try:
             if args.design:
                 run_design_flow(args.workspace, args)
-            elif args.supervised_setup:
-                run_supervised_setup(args.workspace, args)
             elif args.feedback:
                 if args.review or args.operator_result:
                     run_operator_workflow(args.workspace, args, quiet=True)
@@ -398,13 +307,12 @@ def main(argv=None):
     )):
         parser.error("Le operazioni dell'operatore richiedono --workspace.")
 
-    csv_path = args.csv if args.demo else args.csv or DEFAULT_CSV
+    csv_path = args.csv or DEFAULT_CSV
 
     try:
         result = prepare_environment(
             csv_path=csv_path,
             case_id=args.cve,
-            demo=args.demo,
             product=args.product,
             release=args.release,
             create_workspace=True,
@@ -418,10 +326,7 @@ def main(argv=None):
 
     if args.design:
         try:
-            if args.demo:
-                run_demo_design_flow(result.workspace, args)
-            else:
-                run_design_flow(result.workspace, args)
+            run_design_flow(result.workspace, args)
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
             parser.exit(1, f"ERRORE workflow: {exc}\n")
 

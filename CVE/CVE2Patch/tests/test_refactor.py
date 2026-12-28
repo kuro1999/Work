@@ -37,11 +37,19 @@ class PackageTests(unittest.TestCase):
 
     def test_legacy_script_entrypoints_outside_checkout(self):
         with tempfile.TemporaryDirectory() as work:
-            for name in ("image_inspector", "operator_workflow", "compose_review", "supervised_setup",
-                         "experiment_workflow", "prepare_environment_input"):
+            for name in ("image_inspector", "operator_workflow", "compose_review", "prepare_environment_input"):
                 with self.subTest(name=name):
                     path = ROOT / "environment_pipeline" / (name + ".py")
                     self.assertIn("usage:", self.python(str(path), "--help", cwd=work))
+
+    def test_retired_scripts_refuse_direct_invocation(self):
+        for name in ("experiment_workflow", "supervised_setup"):
+            with self.subTest(name=name):
+                path = ROOT / "environment_pipeline" / (name + ".py")
+                run = subprocess.run([sys.executable, "-B", str(path), "--help"],
+                                     capture_output=True, text=True, timeout=15)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("without a command-line interface", run.stderr)
 
     def test_frozen_modules(self):
         sources = source_fingerprint()

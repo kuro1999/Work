@@ -4,20 +4,17 @@ Never deploy an agent workspace, pull/build images, run exploit code, or
 grant the designer access to the Docker daemon. Run on a dedicated test VM.
 """
 
-import argparse
 import json
 import os
 import shlex
-import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
 
-if __name__ == "__main__" and not __package__:
-    from _script import script_package
-    __package__ = script_package()
+if __name__ == "__main__":
+    raise SystemExit("Internal module without a command-line interface.")
 
 from .runtime_checks import (
     BOUNDED_RESOURCES, RuntimeNotRunning, docker_call, docker_prefix,
@@ -305,31 +302,3 @@ def run_setup(workspace, approved_compose, digest_image, health_profile, receipt
     # (e.g. the request was changed). Only a bounded summary is published.
     publish_supervised_result(root, destination)
     return receipt
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--workspace", type=Path, required=True)
-    parser.add_argument("--image-evidence", type=Path, help="Same independent bundle used at review.")
-    parser.add_argument("--approved-compose", type=Path, required=True)
-    parser.add_argument("--image-digest", required=True)
-    parser.add_argument("--health-profile", type=Path, required=True)
-    parser.add_argument("--receipt-file", type=Path, required=True)
-    parser.add_argument("--keep-running", action="store_true")
-    parser.add_argument("--bounded-resources", action="store_true", help="Operator L1 test resource ceiling, no agent-defined limits.")
-    parser.add_argument("--docker-sudo", action="store_true",
-                        help="Operator-only: use existing sudo authorization for fixed Docker CLI calls.")
-    args = parser.parse_args(argv)
-    try:
-        receipt = run_setup(args.workspace, args.approved_compose, args.image_digest,
-                            args.health_profile, args.receipt_file, keep_running=args.keep_running, docker_sudo=args.docker_sudo,
-                            image_evidence_path=args.image_evidence, bounded_resources=args.bounded_resources)
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
-        parser.exit(1, f"ERRORE setup supervisionato: {exc}\n")
-    print(json.dumps(receipt, indent=2), flush=True)
-    return int(receipt["state"] != "application_health_ok"
-               or receipt["supervised_setup"]["cleanup"] == "failed")
-
-
-if __name__ == "__main__":
-    sys.exit(main())

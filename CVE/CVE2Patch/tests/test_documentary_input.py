@@ -105,7 +105,7 @@ class DocumentaryInputTests(unittest.TestCase):
         stream = io.StringIO()
         with patch.object(pipeline, "prepare_environment") as prepare, \
              patch.object(pipeline, "run_designer") as designer, \
-             patch.object(pipeline, "run_supervised_setup") as runtime, \
+             patch.object(pipeline.subprocess, "run") as runtime, \
              contextlib.redirect_stdout(stream):
             pipeline.main(["--cve", CASE, "--csv", str(self.path)])
         self.assertEqual(json.loads(stream.getvalue())["status"], "input_checked")
@@ -122,17 +122,22 @@ class DocumentaryInputTests(unittest.TestCase):
         self.assertFinding(json.loads(stream.getvalue()), "case_not_found")
 
 
-    def test_explicit_demo_keeps_existing_dispatch(self):
-        workspace = Path(self.temp.name)
-        prepared = PreparationResult("demo", "design_workspace_ready", workspace / "input.txt", workspace)
-        with patch.object(pipeline, "documentary_input_report") as audit, \
-             patch.object(pipeline, "prepare_environment", return_value=prepared) as prepare, \
-             patch.object(pipeline, "run_designer") as designer, \
-             contextlib.redirect_stdout(io.StringIO()):
-            pipeline.main(["--demo", "--product", "example:widget", "--release", "1.0"])
-        audit.assert_not_called()
-        designer.assert_not_called()
-        self.assertTrue(prepare.call_args.kwargs["demo"])
+    def test_retired_modes_do_not_dispatch(self):
+        for args in (["--demo"], ["--experiment", "unused"], ["--cve", CASE, "--requirements"],
+                     ["--workspace", "unused", "--supervised-setup"]):
+            with self.subTest(args=args), patch.object(pipeline, "prepare_environment") as prepare, \
+                    patch.object(pipeline.subprocess, "run") as run, \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                pipeline.main(args)
+            self.assertEqual(exc.exception.code, 2)
+            prepare.assert_not_called()
+            run.assert_not_called()
+
+    def test_adapter_rejects_demo(self):
+        from environment_pipeline.prepare_environment_input import build_parser
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+            build_parser().parse_args(["--demo", "--init-workspace"])
+        self.assertEqual(exc.exception.code, 2)
 
     def test_explicit_cve_preparation_keeps_existing_dispatch(self):
         self.write()

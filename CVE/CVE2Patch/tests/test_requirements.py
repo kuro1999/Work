@@ -70,7 +70,7 @@ class RequirementsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.review()
 
-    def test_cli_with_unseen_products_and_unchanged_catalog(self):
+    def test_analysis_with_unseen_products_and_unchanged_catalog(self):
         prompts = []
         before = catalog()[1]
 
@@ -81,16 +81,11 @@ class RequirementsTests(unittest.TestCase):
             (root / GENERATED_REL / "requirements.json").write_text(json.dumps(self.data))
 
         with tempfile.TemporaryDirectory() as home, patch.object(Path, "home", return_value=Path(home)), \
-                patch("pipeline.run_designer", designer), patch("pipeline.os.geteuid", return_value=1000), \
                 patch("environment_pipeline.experiment_workflow.revoke_sudo") as revoke:
             notes = Path(home) / "notes.txt"
             notes.write_text("Servizio di esempio")
             for name in ("demo:first", "demo:second"):
-                out = io.StringIO()
-                with contextlib.redirect_stdout(out):
-                    pipeline.main(["--demo", "--requirements", "--product", name,
-                                   "--release", "1.0", "--brief", str(notes)])
-                result = json.loads(out.getvalue())
+                result = req.analyze(name, "1.0", notes, designer, revoke)
                 folder = Path(result["workspace"]) / GENERATED_REL
                 report = folder.parent / "requirements_review.json"
                 self.assertEqual(json.loads(report.read_bytes()), result)

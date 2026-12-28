@@ -4,7 +4,6 @@ Each correction uses a fresh designer workspace. The operator journal is
 outside it, and backend invocation is reachable only through a new explicit
 approval of the exact reviewed candidate. No CVE-mode execution.
 """
-import argparse
 import json
 import os
 from pathlib import Path
@@ -16,9 +15,8 @@ import uuid
 
 import yaml
 
-if __name__ == "__main__" and not __package__:
-    from _script import script_package
-    __package__ = script_package()
+if __name__ == "__main__":
+    raise SystemExit("Internal module without a command-line interface.")
 
 from .results import classify
 from . import requirements_link
@@ -428,74 +426,3 @@ def execute(store, api, args, *, backend=None):
         # No privileged execution after this point. Only new offline design;
         # next setup must be explicitly invoked and approved again.
         design(store, api, revoke=backend.revoke)
-
-
-def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--experiment", type=Path, required=True)
-    actions = p.add_mutually_exclusive_group()
-    actions.add_argument("--design", action="store_true", help="Create and design a new maintained demo experiment.")
-    actions.add_argument("--resume-design", action="store_true", help="Resume a safely completed runtime-failure checkpoint.")
-    actions.add_argument("--supervised-setup", action="store_true", help="Approve current reviewed candidate, then run once.")
-    actions.add_argument("--reject", action="store_true", help="Record independent rejection and stop.")
-    p.add_argument("--requirements-workspace", type=Path, help="Workspace from --demo --requirements.")
-    p.add_argument("--confirm-requirements", help="Operator confirms reviewed requirements SHA256, resolved gaps and maintained images for design only.")
-    p.add_argument("--service", action="append", help="Service name for each image bundle, primary first.")
-    p.add_argument("--product")
-    p.add_argument("--release", help="Exact expected application version, independent of the image tag.")
-    p.add_argument("--image-evidence", type=Path)
-    p.add_argument("--additional-image-evidence", type=Path, action="append")
-    p.add_argument("--additional-image-digest", action="append")
-    p.add_argument("--operator-reviewed-image", action="append", default=[])
-    for attr, key in BUDGET_OPTIONS.items():
-        p.add_argument("--" + attr.replace("_", "-"), type=int, choices=range(1, BUDGETS[key] + 1))
-    p.add_argument("--model-label", help="Optional operator-reported model label; not auto-verified.")
-    p.add_argument("--approved-compose", type=Path)
-    p.add_argument("--image-digest")
-    p.add_argument("--health-profile", type=Path)
-    p.add_argument("--docker-sudo", action="store_true")
-    args = p.parse_args(argv)
-    create_opts = (args.product, args.release, args.image_evidence, args.operator_reviewed_image,
-                   *(getattr(args, attr) for attr in BUDGET_OPTIONS),
-                   args.model_label, args.additional_image_evidence, args.requirements_workspace,
-                   args.confirm_requirements, args.service)
-    runtime_opts = (args.approved_compose, args.image_digest, args.health_profile, args.docker_sudo)
-    if args.additional_image_digest and not args.supervised_setup:
-        p.error("Dependency digests require explicit setup approval.")
-    if args.design:
-        if args.model_label is not None and (len(args.model_label) > 100 or not args.model_label.isprintable()):
-            p.error("Invalid model label.")
-        if not all(create_opts[:4]) or any(runtime_opts):
-            p.error("Initial design requires product, release, exact reviewed image, evidence; no runtime approval.")
-        for attr, key in BUDGET_OPTIONS.items():
-            if getattr(args, attr) is None:
-                setattr(args, attr, BUDGETS[key])
-    elif any(create_opts):
-        p.error("Experiment inputs and budgets are frozen at creation.")
-    if args.supervised_setup:
-        if not all(runtime_opts):
-            p.error("Each runtime attempt requires independent Compose copy, digest, health profile, and --docker-sudo.")
-    elif any(runtime_opts):
-        p.error("Runtime approval options require --supervised-setup.")
-    if os.geteuid() == 0:
-        p.error("Run as unprivileged operator, never as root.")
-    import pipeline as api
-    try:
-        root = create(args.experiment, args) if args.design else args.experiment
-        with Store(root) as store:
-            if args.design or args.resume_design:
-                design(store, api)
-            elif args.supervised_setup:
-                execute(store, api, args)
-            elif args.reject:
-                if store.state["phase"] != "awaiting_operator_approval":
-                    raise ValueError("No current candidate awaiting approval.")
-                store.record("operator_rejected", phase="stopped", reason="operator_rejected",
-                             interventions=store.state["interventions"] + 1)
-            print(json.dumps(store.summary(), indent=2, ensure_ascii=False))
-    except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError, KeyboardInterrupt, api.PreparationUsageError) as exc:
-        p.exit(1, f"ERRORE esperimento: {exc}\n")
-
-
-if __name__ == "__main__":
-    main()

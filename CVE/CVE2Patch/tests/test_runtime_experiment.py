@@ -237,11 +237,9 @@ class ExperimentTests(unittest.TestCase):
 
     def test_requirements_read_only_checklist(self):
         opts = self.linked_inputs(multi=True, configuration=["PUBLIC_HOST", "OTHER_PARAM"])
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out), patch("pipeline.run_designer") as designer:
-            pipeline.main(["--demo", "--check-requirements", str(opts["requirements_workspace"]),
-                           "--product", "redis:redis", "--release", "8.12.2"])
-        result = json.loads(out.getvalue())
+        from environment_pipeline.requirements_link import checklist
+        with patch("pipeline.run_designer") as designer:
+            result = checklist(Path(opts["requirements_workspace"]), "redis:redis", "8.12.2")
         self.assertEqual(result["state"], "unsupported")
         self.assertEqual([b["resource"] for b in result["blockers"]], ["OTHER_PARAM"])
         self.assertFalse(result["execution_authorized"])

@@ -291,19 +291,14 @@ class SetupTests(unittest.TestCase):
 
 
 class PipelineTests(unittest.TestCase):
-    def test_pipeline_setup_argument_forwarding(self):
+    def test_retired_setup_does_not_dispatch_even_with_parameters(self):
         import pipeline
-        with patch.object(pipeline.subprocess, "run") as run:
-            pipeline.main([
-                "--workspace", "/tmp/example", "--supervised-setup",
-                "--approved-compose", "/tmp/approved.yaml", "--image-digest", DIGEST,
-                "--health-profile", "/tmp/health.json", "--receipt-file", "/tmp/receipt.json",
-                "--keep-running",
-            ])
-        command = run.call_args.args[0]
-        self.assertIn("supervised_setup.py", command[1])
-        self.assertIn("--keep-running", command)
-        self.assertEqual(command[command.index("--image-digest") + 1], DIGEST)
+        with patch.object(pipeline.subprocess, "run") as run, \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            pipeline.main(["--workspace", "/tmp/example", "--supervised-setup",
+                           "--approved-compose", "/tmp/approved.yaml", "--image-digest", DIGEST,
+                           "--health-profile", "/tmp/health.json", "--receipt-file", "/tmp/receipt.json"])
+        run.assert_not_called()
 
     def test_pipeline_missing_approval_rejected(self):
         import pipeline

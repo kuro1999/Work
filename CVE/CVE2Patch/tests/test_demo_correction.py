@@ -211,33 +211,24 @@ class PrivilegeTests(unittest.TestCase):
         self.assertEqual(cmd[:5], ["/usr/bin/sudo", "-n", "-H", "--", "/usr/bin/docker"])
         self.assertFalse(call.call_args.kwargs.get("shell", False))
 
-    def test_pipeline_new_demo_routes_to_correction_loop(self):
+    def test_removed_demo_cannot_start_design(self):
         import pipeline
-        from dataclasses import dataclass
-        @dataclass
-        class Prepared:
-            workspace: Path
-        with patch.object(pipeline.os, "geteuid", return_value=1000), \
-                patch.object(pipeline, "prepare_environment", return_value=Prepared(Path("/tmp/example"))), \
-                patch.object(pipeline, "run_demo_design_flow") as run, contextlib.redirect_stdout(io.StringIO()):
-            pipeline.main(["--demo", "--design", "--product", "apache:http_server",
-                           "--release", "example", "--operator-reviewed-image", IMAGE])
-        self.assertEqual(run.call_args.args[0], Path("/tmp/example"))
-        self.assertEqual(run.call_args.args[1].operator_reviewed_image, [IMAGE])
+        with patch.object(pipeline, "run_demo_design_flow") as run, \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            pipeline.main(["--demo", "--design", "--product", "example:app", "--release", "1"])
+        run.assert_not_called()
 
     def test_pipeline_rejects_sudo_in_design(self):
         import pipeline
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             pipeline.main(["--demo", "--design", "--docker-sudo"])
 
-    def test_pipeline_forwards_operator_sudo(self):
+    def test_pipeline_never_forwards_operator_sudo(self):
         import pipeline
-        with patch.object(pipeline.subprocess, "run") as run:
-            pipeline.main(["--workspace", "/tmp/example", "--supervised-setup",
-                           "--approved-compose", "/tmp/approved.yaml", "--image-digest", DIGEST,
-                           "--health-profile", "/tmp/health.json", "--receipt-file", "/tmp/receipt.json",
-                           "--docker-sudo"])
-        self.assertIn("--docker-sudo", run.call_args.args[0])
+        with patch.object(pipeline.subprocess, "run") as run, \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            pipeline.main(["--workspace", "/tmp/example", "--docker-sudo"])
+        run.assert_not_called()
 
     def test_cve_design_cannot_use_demo_cycle_limit(self):
         import pipeline

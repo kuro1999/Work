@@ -484,11 +484,6 @@ def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--csv", type=Path)
     parser.add_argument("--case-id", type=str.upper)
-    parser.add_argument(
-        "--demo",
-        action="store_true",
-        help="Modalità dimostrativa per applicazioni mantenute."
-    )
     parser.add_argument("--product", help="vendor:product, solo per disambiguare candidati documentali")
     parser.add_argument("--release", help="Release applicativa autorizzata dall'operatore, se definita nel protocollo.")
     destination = parser.add_mutually_exclusive_group(required=True)
@@ -506,7 +501,6 @@ def main(argv=None):
         result = prepare_environment(
             csv_path=args.csv,
             case_id=args.case_id,
-            demo=args.demo,
             product=args.product,
             release=args.release,
             output=args.output,
