@@ -218,15 +218,27 @@ ambigui, non invoca OpenCode o Docker e non modifica il dataset.
 correttezza, sicurezza o fattibilità operativa. `review_required` (exit 2)
 indica una lacuna o un'ambiguità da esaminare dall'operatore. Un errore di lettura
 o di formato CSV non gestibile restituisce JSON con `input_error` (exit 1).
-Lo schema del report v2 include `exit_code`, `evaluation.scope`, la fase
+Lo schema del report v3 include `exit_code`, `evaluation.scope`, la fase
 `input_audit`, i codici di motivazione e le fasi non eseguite. L'audit non è
 una valutazione finale dell'agente, non valida gli artefatti di progettazione
 e non autorizza un deployment. Il report è destinato soltanto all'operatore.
 
 Audit e preparazione esplicita condividono la lettura del CSV: lo SHA-256
-identifica gli stessi byte usati per la selezione. La scheda autorizzata del
-Designer non cambia e non riceve i dettagli del report documentale. Nessuna
-scrittura aggiuntiva: il report JSON è su stdout, salvabile dall'operatore.
+identifica gli stessi byte usati per la selezione. `input_id` correla la CVE e
+lo snapshot del CSV; non è un'autorizzazione e vale `null` se la provenienza
+non è determinabile. Il risultato della preparazione esplicita riporta inoltre
+`sheet_sha256`, lo SHA-256 della scheda prodotta. Questi metadati restano nel
+risultato operatore: la scheda del Designer, i prompt e i controlli non cambiano.
+
+Ogni invocazione dell'audit da CLI salva lo stesso JSON di stdout in un unico
+file `~/.cve2patch-documentary-reports/<evaluation_id>.json`, anche per gli
+esiti negativi. Il suo `evaluation_id` è univoco per invocazione; ripetere una
+valutazione non sovrascrive i report precedenti. Sono pubblicati soltanto file
+completi. `logging.file` indica il nome
+salvato; la directory (0700) e i file (0600) sono privati, fuori dal repository
+e dalla workspace del Designer. Se la scrittura non riesce, il report stdout
+mantiene l'esito documentale, con `logging.status=not_saved` e codice di uscita
+1. Il percorso solo CVE non crea una workspace e non avvia il Designer.
 
 ## Environment Pipeline · Interfaccia documentale
 

@@ -11,6 +11,8 @@ import subprocess
 import sys
 
 from environment_pipeline.demo_policy import BUDGETS, parse_image
+from environment_pipeline.artifacts import json_bytes
+from environment_pipeline.results import log_documentary_report
 from environment_pipeline.prepare_environment_input import (
     prepare_environment,
     documentary_input_report,
@@ -259,7 +261,8 @@ def main(argv=None):
             result = documentary_input_report(source, args.cve)
         except (OSError, ValueError, UnicodeError, csv.Error) as exc:
             result = documentary_error_report(source, args.cve, exc)
-        print(json.dumps(result, indent=2, ensure_ascii=False))
+        result = log_documentary_report(result)
+        print(json_bytes(result).decode("utf-8"), end="")
         if result["exit_code"]:
             parser.exit(result["exit_code"])
         return

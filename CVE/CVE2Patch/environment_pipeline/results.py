@@ -1,4 +1,47 @@
-"""Classify bounded documentary outcomes and independently verified receipts."""
+"""Classify documentary outcomes and independently verified receipts."""
+
+import os
+import stat
+import tempfile
+import uuid
+from pathlib import Path
+
+from .artifacts import digest, json_bytes, write_new
+
+DOCUMENTARY_REPORT_DIR = ".cve2patch-documentary-reports"
+
+
+def documentary_input_id(case_id, source_hash):
+    """Stable provenance key; not an approval or a unique evaluation ID."""
+    if case_id is None or source_hash is None:
+        return None
+    return digest(f"cve2patch-input/v1\0{case_id.upper()}\0{source_hash}".encode("utf-8"))
+
+
+def log_documentary_report(report):
+    """Write one operator-only report; never write inside a model workspace."""
+    logged = dict(report)
+    logged["evaluation_id"] = uuid.uuid4().hex
+    filename = logged["evaluation_id"] + ".json"
+    logged["logging"] = {"status": "saved", "file": filename}
+    try:
+        directory = Path.home().resolve(strict=True) / DOCUMENTARY_REPORT_DIR
+        directory.mkdir(mode=0o700, exist_ok=True)
+        info = directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077):
+            raise ValueError("Report directory must be owned and private.")
+        # Publish only a complete file. Linking is exclusive (no replacement).
+        with tempfile.TemporaryDirectory(prefix=".pending-", dir=directory) as staging:
+            staged = Path(staging) / filename
+            write_new(staged, json_bytes(logged))
+            os.link(staged, directory / filename, follow_symlinks=False)
+    except (OSError, ValueError):
+        # Preserve the input assessment; do not claim a report has been saved.
+        logged["logging"] = {"status": "not_saved", "file": None,
+                             "reason_code": "report_write_failed"}
+        logged["exit_code"] = 1
+    return logged
 
 
 def documentary_outcome(findings, *, input_error=False):

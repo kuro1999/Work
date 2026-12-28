@@ -20,7 +20,7 @@ if __name__ == "__main__" and not __package__:
     __package__ = script_package()
 
 from .artifacts import digest
-from .results import documentary_outcome
+from .results import documentary_input_id, documentary_outcome
 
 
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
@@ -53,6 +53,8 @@ class PreparationResult:
     case_id: Optional[str] = None
     csv_sha256: Optional[str] = None
     deployment: str = "not_executed"
+    input_id: Optional[str] = None
+    sheet_sha256: Optional[str] = None
 
 
 def init_workspace(home, brief, plugin_bytes, *, requirements=False):
@@ -234,9 +236,10 @@ def _web_reference(value):
 
 def _base_documentary_report(csv_path, case_id, source_hash=None):
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "cve_id": case_id,
         "source": {"filename": csv_path.name, "sha256": source_hash},
+        "input_id": documentary_input_id(case_id, source_hash),
         "matched_rows": None,
         "fields": {name: {"state": "not_assessed"} for name in DOCUMENTARY_COLUMNS},
         "findings": [],
@@ -512,6 +515,8 @@ def prepare_environment(
             workspace=root,
             case_id=case_id,
             csv_sha256=source_hash,
+            input_id=documentary_input_id(case_id, source_hash),
+            sheet_sha256=digest((root / INPUT_REL).read_bytes()),
         )
 
     if output.resolve() == csv_path.resolve():
@@ -528,6 +533,8 @@ def prepare_environment(
         input_path=output,
         case_id=case_id,
         csv_sha256=source_hash,
+        input_id=documentary_input_id(case_id, source_hash),
+        sheet_sha256=digest(output.read_bytes()),
     )
 
 
@@ -565,7 +572,8 @@ def main(argv=None):
     if result.mode == "dataset":
         print(
             f"Operatore: caso={result.case_id}; "
-            f"csv_sha256={result.csv_sha256}"
+            f"csv_sha256={result.csv_sha256}; "
+            f"input_id={result.input_id}; sheet_sha256={result.sheet_sha256}"
         )
 
     if result.workspace is not None:

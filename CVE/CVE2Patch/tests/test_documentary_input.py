@@ -3,12 +3,15 @@ import csv
 import hashlib
 import io
 import json
+import stat
 from pathlib import Path
 import tempfile
 import unittest
+import uuid
 from unittest.mock import patch
 
 import pipeline
+from environment_pipeline import results
 from environment_pipeline.prepare_environment_input import (
     DOCUMENTARY_COLUMNS, PreparationResult, documentary_input_report,
     prepare_environment, select_case,
@@ -26,6 +29,12 @@ class DocumentaryInputTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / "sample.csv"
+        self.home = Path(self.temp.name) / "operator-home"
+        self.home.mkdir(mode=0o700)
+        home = patch.object(Path, "home", return_value=self.home)
+        home.start()
+        self.addCleanup(home.stop)
+        self.log_dir = self.home / results.DOCUMENTARY_REPORT_DIR
         self.row = {"cve_id": CASE, "description": "Synthetic record",
                     "vulnerable_cpe": json.dumps([ENTRY]), "platform_basis": "linux_direct",
                     "references": json.dumps(["https://example.invalid/advisory"])}
@@ -52,7 +61,7 @@ class DocumentaryInputTests(unittest.TestCase):
         original = self.path.read_bytes()
         result = self.audit(CASE.lower())
         self.assertEqual(result["status"], "input_checked")
-        self.assertEqual(result["schema_version"], 2)
+        self.assertEqual(result["schema_version"], 3)
         self.assertEqual(result["exit_code"], 0)
         self.assertFalse(result["execution_authorized"])
         self.assertEqual(result["evaluation"], {
@@ -62,6 +71,9 @@ class DocumentaryInputTests(unittest.TestCase):
             "runtime_validation": "not_executed",
         })
         self.assertEqual(result, self.audit())
+        self.assertEqual(len(result["input_id"]), 64)
+        self.assertNotIn("evaluation_id", result)
+        self.assertFalse(self.log_dir.exists())
         self.assertEqual(set(result["fields"]), set(DOCUMENTARY_COLUMNS))
         self.assertEqual(result["source"]["sha256"], hashlib.sha256(original).hexdigest())
         self.assertEqual(original, self.path.read_bytes())
@@ -152,7 +164,7 @@ class DocumentaryInputTests(unittest.TestCase):
             build_parser().parse_args(["--demo", "--init-workspace"])
         self.assertEqual(exc.exception.code, 2)
 
-    def test_default_cve_report_has_no_side_effects(self):
+    def test_default_cve_report_only_private_logging(self):
         self.write()
         original = self.path.read_bytes()
         stream = io.StringIO()
@@ -165,7 +177,14 @@ class DocumentaryInputTests(unittest.TestCase):
         report = json.loads(stream.getvalue())
         self.assertEqual(report["source"]["sha256"], hashlib.sha256(original).hexdigest())
         self.assertEqual(report["evaluation"]["scope"], "documentary_input_only")
-        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        self.assertEqual(set(self.path.parent.iterdir()), {self.path, self.home})
+        self.assertEqual(list(self.home.iterdir()), [self.log_dir])
+        self.assertEqual(report["logging"]["status"], "saved")
+        logged = self.log_dir / report["logging"]["file"]
+        self.assertEqual(logged.name, report["evaluation_id"] + ".json")
+        self.assertEqual(logged.read_bytes(), stream.getvalue().encode("utf-8"))
+        self.assertEqual(stat.S_IMODE(self.log_dir.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(logged.stat().st_mode), 0o600)
         self.assertEqual(self.path.read_bytes(), original)
         prepare.assert_not_called()
         designer.assert_not_called()
@@ -195,6 +214,10 @@ class DocumentaryInputTests(unittest.TestCase):
                 self.assertIsNone(report["matched_rows"])
                 self.assertFalse(report["execution_authorized"])
                 self.assertIsNone(report["source"]["sha256"])
+                self.assertIsNone(report["input_id"])
+                self.assertEqual(report["logging"]["status"], "saved")
+                self.assertEqual((self.log_dir / report["logging"]["file"]).read_bytes(),
+                                 stream.getvalue().encode("utf-8"))
                 self.assertNotIn("not-a-case-secret", stream.getvalue())
                 self.assertNotIn("unterminated", stream.getvalue())
                 self.assertNotIn(str(self.path.parent), stream.getvalue())
@@ -223,15 +246,93 @@ class DocumentaryInputTests(unittest.TestCase):
                         result = self.audit()
                         self.assertEqual(result["status"], "input_checked")
                         self.assertEqual(result["source"]["sha256"], expected)
+                        input_id = result["input_id"]
                     else:
                         result = prepare_environment(csv_path=self.path, case_id=CASE,
                                                      output=output)
                         self.assertEqual(result.csv_sha256, expected)
+                        self.assertEqual(result.input_id, input_id)
+                        self.assertEqual(result.sheet_sha256, hashlib.sha256(output.read_bytes()).hexdigest())
                         text = output.read_text()
                         self.assertIn("widget", text)
                         self.assertNotIn("Synthetic record", text)
                         self.assertNotIn("https://example.invalid/advisory", text)
+                        self.assertNotIn(input_id, text)
+                        self.assertNotIn(result.sheet_sha256, text)
+                        self.assertFalse(self.log_dir.exists())
                 self.assertEqual(reads, [self.path])
+
+    def test_distinct_evaluations_preserve_same_input_key_and_logs(self):
+        self.write()
+        reports = []
+        for _ in range(2):
+            stream = io.StringIO()
+            with contextlib.redirect_stdout(stream):
+                pipeline.main(["--cve", CASE, "--csv", str(self.path)])
+            reports.append(json.loads(stream.getvalue()))
+        first, second = reports
+        self.assertEqual(first["input_id"], second["input_id"])
+        self.assertNotEqual(first["evaluation_id"], second["evaluation_id"])
+        self.assertEqual(len(list(self.log_dir.glob("*.json"))), 2)
+        for report in reports:
+            self.assertEqual(json.loads((self.log_dir / report["logging"]["file"]).read_bytes()), report)
+        self.row["description"] = "Different synthetic snapshot"
+        self.write()
+        self.assertNotEqual(self.audit()["input_id"], first["input_id"])
+
+    def test_logging_failure_preserves_audit_and_fails_cli(self):
+        self.write()
+        stream = io.StringIO()
+        with patch.object(results, "write_new", side_effect=OSError("private detail")), \
+                contextlib.redirect_stdout(stream), self.assertRaises(SystemExit) as exc:
+            pipeline.main(["--cve", CASE, "--csv", str(self.path)])
+        report = json.loads(stream.getvalue())
+        self.assertEqual(exc.exception.code, 1)
+        self.assertEqual(report["exit_code"], 1)
+        self.assertEqual(report["status"], "input_checked")
+        self.assertEqual(report["logging"], {"status": "not_saved", "file": None,
+                                             "reason_code": "report_write_failed"})
+        self.assertFalse(report["execution_authorized"])
+        self.assertNotIn("private detail", stream.getvalue())
+        self.assertEqual(list(self.log_dir.iterdir()), [])
+
+    def test_logging_does_not_publish_partial_or_replace_existing_report(self):
+        self.write()
+        report = self.audit()
+
+        def interrupted(path, raw):
+            path.write_bytes(raw[:10])
+            raise OSError("simulated interrupted write")
+
+        with patch.object(results, "write_new", side_effect=interrupted):
+            failed = results.log_documentary_report(report)
+        self.assertEqual(failed["logging"]["status"], "not_saved")
+        self.assertEqual(list(self.log_dir.iterdir()), [])
+        with patch.object(results.uuid, "uuid4", return_value=uuid.UUID(int=1)):
+            first = results.log_documentary_report(report)
+            logged = self.log_dir / first["logging"]["file"]
+            original = logged.read_bytes()
+            second = results.log_documentary_report(report)
+        self.assertEqual(first["logging"]["status"], "saved")
+        self.assertEqual(second["logging"]["status"], "not_saved")
+        self.assertEqual(logged.read_bytes(), original)
+        self.assertEqual(list(self.log_dir.iterdir()), [logged])
+
+    def test_logging_refuses_symlink_or_public_directory(self):
+        self.write()
+        elsewhere = self.home / "elsewhere"
+        elsewhere.mkdir(mode=0o700)
+        self.log_dir.symlink_to(elsewhere, target_is_directory=True)
+        for _ in range(2):
+            report = results.log_documentary_report(self.audit())
+            self.assertEqual(report["logging"]["status"], "not_saved")
+            self.assertEqual(report["exit_code"], 1)
+            self.assertEqual(list(elsewhere.iterdir()), [])
+            if self.log_dir.is_symlink():
+                self.log_dir.unlink()
+                self.log_dir.mkdir(mode=0o755)
+                self.log_dir.chmod(0o755)
+        self.assertEqual(list(self.log_dir.iterdir()), [])
 
     def test_shared_parser_rejects_malformed_matching_row(self):
         self.write()
