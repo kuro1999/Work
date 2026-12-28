@@ -243,7 +243,21 @@ mantiene l'esito documentale, con `logging.status=not_saved` e codice di uscita
 ## Environment Pipeline · Interfaccia documentale
 
 Gli ingressi della pipeline sono `--cve` e `--workspace`. La revisione e le
-decisioni dell’operatore restano separate dall’esecuzione. La CLI non crea
+decisioni dell’operatore restano separate dall’esecuzione. L'azione esplicita
+di progettazione riusa il Designer e il coordinatore di revisione esistenti
+senza estendere le autorizzazioni. Una volta conclusa, produce un solo report
+JSON operatore nello stesso archivio privato e su stdout, con `input_id`,
+`sheet_sha256` e `input_audit` quando è disponibile la preparazione dalla scheda.
+L'audit viene ricavato dallo stesso snapshot CSV, è una valutazione formale
+separata e non costituisce approvazione. Nessun dato del report è trasferito
+al Designer. Se si riprende una workspace preesistente, la provenienza non
+nota rimane `null`.
+Lo stato distingue richiesta assente (`design_incomplete`), errore
+(`design_error`), rilievi strutturali (`structural_review_failed`), revisione
+non confermata (`review_required`) e assenza di rilievi nel sottoinsieme
+controllato (`offline_review_passed`). Gli exit code sono rispettivamente
+2, 1, 2, 2 e 0. Nessun esito autorizza un deployment. L'ingresso solo CVE
+continua a svolgere esclusivamente l'audit documentale. La CLI non crea
 esperimenti dimostrativi e non avvia container. Le vecchie opzioni dedicate
 sono rifiutate. I moduli interni di validazione, persistenza, gestione delle
 evidenze e autorizzazione rimangono coperti dai test automatici.

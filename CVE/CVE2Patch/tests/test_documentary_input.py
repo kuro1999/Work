@@ -249,8 +249,11 @@ class DocumentaryInputTests(unittest.TestCase):
                         input_id = result["input_id"]
                     else:
                         result = prepare_environment(csv_path=self.path, case_id=CASE,
-                                                     output=output)
+                                                     output=output, include_documentary_report=True)
                         self.assertEqual(result.csv_sha256, expected)
+                        self.assertEqual(result.documentary_report["input_id"], input_id)
+                        self.assertEqual(result.documentary_report["source"]["sha256"], expected)
+                        self.assertEqual(result.documentary_report["status"], "input_checked")
                         self.assertEqual(result.input_id, input_id)
                         self.assertEqual(result.sheet_sha256, hashlib.sha256(output.read_bytes()).hexdigest())
                         text = output.read_text()
@@ -355,6 +358,71 @@ class DocumentaryInputTests(unittest.TestCase):
         row = select_case(self.path, CASE)
         self.assertEqual(set(row), set(columns))
         self.assertFinding(self.audit(), "missing_column")
+
+    def test_design_classification_preserves_independent_approval(self):
+        base = {"candidate_sha256": "a" * 64, "request_sha256": "b" * 64,
+                "approval": "requires_independent_operator_review",
+                "execution_by_workflow": "not_executed"}
+        for structural, expected, code in (
+            ("no_findings_in_checked_subset", "offline_review_passed", 0),
+            ("findings", "structural_review_failed", 2),
+            ("not_executed", "review_required", 2),
+            ("unknown", "review_required", 2),
+        ):
+            with self.subTest(structural=structural):
+                report = results.design_outcome({**base, "structural_review": structural,
+                                                 "private": "untrusted detail"})
+                self.assertEqual(report["status"], expected)
+                self.assertEqual(report["exit_code"], code)
+                self.assertFalse(report["execution_authorized"])
+                self.assertEqual(report["evaluation"]["runtime_validation"], "not_executed")
+                self.assertNotIn("untrusted detail", json.dumps(report))
+        for observation in (None, {}, {**base, "candidate_sha256": "invalid"},
+                            {**base, "approval": "approved"},
+                            {**base, "execution_by_workflow": "executed"}):
+            with self.subTest(observation=observation):
+                report = results.design_outcome(observation)
+                self.assertEqual(report["status"], "design_error")
+                self.assertEqual(report["exit_code"], 1)
+                self.assertFalse(report["execution_authorized"])
+
+    def test_design_report_reuses_operator_log_and_preparation_provenance(self):
+        self.write()
+        audit = self.audit()
+        sheet = self.path.with_name("brief.txt")
+        prepared = prepare_environment(csv_path=self.path, case_id=CASE, output=sheet,
+                                       include_documentary_report=True)
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            code = pipeline.publish_design_report(results.design_outcome(reason="request_not_created"),
+                                                 preparation=prepared)
+        report = json.loads(stream.getvalue())
+        self.assertEqual(code, 2)
+        self.assertEqual(report["status"], "design_incomplete")
+        self.assertEqual(report["input_id"], audit["input_id"])
+        self.assertEqual(report["sheet_sha256"], hashlib.sha256(sheet.read_bytes()).hexdigest())
+        self.assertEqual(report["source"]["sha256"], audit["source"]["sha256"])
+        self.assertEqual(report["input_audit"], audit)
+        self.assertEqual(report["logging"]["status"], "saved")
+        self.assertEqual((self.log_dir / report["logging"]["file"]).read_bytes(),
+                         stream.getvalue().encode("utf-8"))
+        self.assertNotIn("Synthetic record", stream.getvalue())
+        self.assertFalse(report["execution_authorized"])
+
+    def test_missing_workspace_is_logged_without_starting_designer(self):
+        stream = io.StringIO()
+        with patch.object(pipeline, "run_designer") as designer, \
+                patch.object(pipeline.subprocess, "run") as run, contextlib.redirect_stdout(stream):
+            code = pipeline.report_explicit_design(self.path.parent / "missing", None)
+        report = json.loads(stream.getvalue())
+        self.assertEqual(code, 1)
+        self.assertEqual(report["status"], "design_error")
+        self.assertEqual(report["evaluation"]["reason_codes"], ["workflow_failed"])
+        self.assertEqual(report["logging"]["status"], "saved")
+        self.assertIsNone(report["input_id"])
+        self.assertFalse(report["execution_authorized"])
+        designer.assert_not_called()
+        run.assert_not_called()
 
     def test_explicit_cve_preparation_keeps_existing_dispatch(self):
         self.write()

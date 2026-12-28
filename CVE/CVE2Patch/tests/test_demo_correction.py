@@ -140,6 +140,33 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(workflow_status(self.workspace)["review_policy"], POLICY_ID)
         setup.require_compatible_cycle(self.workspace, workflow_status(self.workspace))
 
+    def test_existing_review_returns_one_operator_report_without_reopening_designer(self):
+        # Reuse the pre-existing review fixture, not a new designer path.
+        import pipeline
+        from types import SimpleNamespace
+        from environment_pipeline.results import DOCUMENTARY_REPORT_DIR
+        self.execute([config(**HTTPD_PROFILE)])
+        original = (self.pipeline / "review_result.json").read_bytes()
+        home = Path(self.temp.name) / "operator-home"
+        home.mkdir(mode=0o700)
+        stream = io.StringIO()
+        with patch.object(Path, "home", return_value=home), \
+                patch.object(pipeline, "run_designer") as designer, \
+                contextlib.redirect_stdout(stream):
+            code = pipeline.report_explicit_design(self.workspace, SimpleNamespace(
+                health_profile=None, operator_reviewed_image=[]))
+        report = json.loads(stream.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(report["status"], "offline_review_passed")
+        self.assertFalse(report["execution_authorized"])
+        self.assertIsNone(report["input_id"])
+        self.assertEqual(report["evaluation"]["evidence"]["candidate_sha256"],
+                         workflow_status(self.workspace)["candidate_sha256"])
+        self.assertEqual((home / DOCUMENTARY_REPORT_DIR / report["logging"]["file"]).read_bytes(),
+                         stream.getvalue().encode("utf-8"))
+        self.assertEqual((self.pipeline / "review_result.json").read_bytes(), original)
+        designer.assert_not_called()
+
     def test_correction_uses_real_review_and_preserves_history(self):
         result = self.execute([config("incorrect"), config(**HTTPD_PROFILE)])
         self.assertEqual((result["attempts"], result["state"]), (2, "compatible_awaiting_operator"))

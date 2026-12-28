@@ -55,6 +55,7 @@ class PreparationResult:
     deployment: str = "not_executed"
     input_id: Optional[str] = None
     sheet_sha256: Optional[str] = None
+    documentary_report: Optional[dict] = None
 
 
 def init_workspace(home, brief, plugin_bytes, *, requirements=False):
@@ -156,6 +157,7 @@ class _CaseSnapshot:
     duplicate_header: bool
     missing_columns: tuple
     matches: list
+    headers: tuple
 
 
 def _read_case_snapshot(path, case_id, required):
@@ -168,14 +170,14 @@ def _read_case_snapshot(path, case_id, required):
     matches = [] if duplicate or missing else [
         row for row in reader if (row.get("cve_id") or "").upper() == case_id
     ]
-    return _CaseSnapshot(digest(raw), duplicate, missing, matches)
+    return _CaseSnapshot(digest(raw), duplicate, missing, matches, tuple(headers))
 
 
 def _malformed_row(row):
     return None in row or any(value is None for value in row.values())
 
 
-def select_case(path, case_id, *, include_hash=False):
+def _select_case_snapshot(path, case_id):
     snapshot = _read_case_snapshot(path, case_id, ("cve_id", "vulnerable_cpe", "platform_basis"))
     if snapshot.duplicate_header:
         raise ValueError("CSV con intestazioni duplicate.")
@@ -186,6 +188,11 @@ def select_case(path, case_id, *, include_hash=False):
     row = snapshot.matches[0]
     if _malformed_row(row):
         raise ValueError("Riga CSV non valida.")
+    return row, snapshot
+
+
+def select_case(path, case_id, *, include_hash=False):
+    row, snapshot = _select_case_snapshot(path, case_id)
     return (row, snapshot.sha256) if include_hash else row
 
 
@@ -281,6 +288,10 @@ def documentary_input_report(csv_path: Path, case_id: str) -> dict:
     if not CASE.fullmatch(case_id):
         raise ValueError("Identificativo del caso non valido.")
     snapshot = _read_case_snapshot(csv_path, case_id, DOCUMENTARY_COLUMNS)
+    return _documentary_report_from_snapshot(csv_path, case_id, snapshot)
+
+
+def _documentary_report_from_snapshot(csv_path, case_id, snapshot):
     report = _base_documentary_report(csv_path, case_id, snapshot.sha256)
 
     def issue(code, field):
@@ -293,8 +304,9 @@ def documentary_input_report(csv_path: Path, case_id: str) -> dict:
     if snapshot.duplicate_header:
         issue("duplicate_csv_header", None)
         return finish()
-    if snapshot.missing_columns:
-        for name in snapshot.missing_columns:
+    absent = [name for name in DOCUMENTARY_COLUMNS if name not in snapshot.headers]
+    if absent:
+        for name in absent:
             report["fields"][name] = {"state": "missing_column"}
             issue("missing_column", name)
         return finish()
@@ -375,6 +387,7 @@ def prepare_environment(
     create_workspace: bool = False,
     requirements: bool = False,
     notes: str = "",
+    include_documentary_report: bool = False,
 ) -> PreparationResult:
 
     if (requirements and not demo) or (notes and not requirements):
@@ -455,7 +468,11 @@ def prepare_environment(
             "Release non valida: indicare un identificativo semplice."
         )
 
-    row, source_hash = select_case(csv_path, case_id, include_hash=True)
+    row, snapshot = _select_case_snapshot(csv_path, case_id)
+    source_hash = snapshot.sha256
+    # Operator metadata only, never included in the Designer brief.
+    audit = (_documentary_report_from_snapshot(csv_path, case_id, snapshot)
+             if include_documentary_report else None)
     candidates = products(row)
 
     if product:
@@ -517,6 +534,7 @@ def prepare_environment(
             csv_sha256=source_hash,
             input_id=documentary_input_id(case_id, source_hash),
             sheet_sha256=digest((root / INPUT_REL).read_bytes()),
+            documentary_report=audit,
         )
 
     if output.resolve() == csv_path.resolve():
@@ -535,6 +553,7 @@ def prepare_environment(
         csv_sha256=source_hash,
         input_id=documentary_input_id(case_id, source_hash),
         sheet_sha256=digest(output.read_bytes()),
+        documentary_report=audit,
     )
 
 

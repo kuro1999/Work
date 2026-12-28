@@ -11,8 +11,8 @@ import subprocess
 import sys
 
 from environment_pipeline.demo_policy import BUDGETS, parse_image
-from environment_pipeline.artifacts import json_bytes
-from environment_pipeline.results import log_documentary_report
+from environment_pipeline.artifacts import json_bytes, unique_json
+from environment_pipeline.results import design_outcome, log_documentary_report
 from environment_pipeline.prepare_environment_input import (
     prepare_environment,
     documentary_input_report,
@@ -63,7 +63,7 @@ def _operator_command(script, workspace, args, options):
     return command
 
 
-def run_operator_workflow(workspace: Path, args=None, *, review=False, quiet=False):
+def run_operator_workflow(workspace: Path, args=None, *, review=False, quiet=False, capture=False):
     command = _operator_command("operator_workflow.py", workspace, args, (
         "decision", "decision_file", "operator_result", "collect_readiness", "receipt_file", "health_profile",
     ))
@@ -72,6 +72,11 @@ def run_operator_workflow(workspace: Path, args=None, *, review=False, quiet=Fal
     if args is not None:
         for image in args.operator_reviewed_image:
             command.extend(["--operator-reviewed-image", image])
+    if capture:
+        if quiet:
+            raise ValueError("Cannot capture a quiet workflow result.")
+        completed = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True)
+        return unique_json(completed.stdout)
     subprocess.run(command, check=True, stdout=subprocess.DEVNULL if quiet else None)
 
 
@@ -180,21 +185,43 @@ def run_design_flow(workspace: Path, args):
         run_designer(workspace)
 
     if not request.is_file():
-        print(json.dumps({
-            "workspace": str(workspace),
-            "design": "request_not_created",
-            "structural_review": "not_executed",
-        }, indent=2))
-        return
+        return design_outcome(reason="request_not_created")
 
     if review_result.exists():
         if args.health_profile or args.operator_reviewed_image:
             raise ValueError("Revisione già pubblicata; non verrà modificata.")
-        run_operator_workflow(workspace)
-        return
+        observation = run_operator_workflow(workspace, capture=True)
+    else:
+        # Solo revisione offline: il coordinatore verifica richiesta e candidato.
+        observation = run_operator_workflow(workspace, args, review=True, capture=True)
+    return design_outcome(observation)
 
-    # Solo revisione offline: il coordinatore verifica richiesta e candidato.
-    run_operator_workflow(workspace, args, review=True)
+
+def publish_design_report(outcome, *, workspace=None, preparation=None):
+    """Reuse the operator log. Do not copy the report into an agent workspace."""
+    report = {
+        "schema_version": 3,
+        "cve_id": preparation.case_id if preparation else None,
+        "source": {"sha256": preparation.csv_sha256 if preparation else None},
+        "input_id": preparation.input_id if preparation else None,
+        "sheet_sha256": preparation.sheet_sha256 if preparation else None,
+        "workspace": str(workspace) if workspace is not None else None,
+        "input_path": str(preparation.input_path) if preparation else None,
+        "input_audit": preparation.documentary_report if preparation else None,
+        **outcome,
+    }
+    logged = log_documentary_report(report)
+    print(json_bytes(logged).decode("utf-8"), end="")
+    return logged["exit_code"]
+
+
+def report_explicit_design(workspace, args, *, preparation=None):
+    """Report the existing explicit design action; do not add another agent path."""
+    try:
+        outcome = run_design_flow(workspace, args)
+    except (OSError, ValueError, TypeError, subprocess.CalledProcessError):
+        outcome = design_outcome(reason="workflow_failed")
+    return publish_design_report(outcome, workspace=workspace, preparation=preparation)
 
 
 def run_feedback(workspace: Path):
@@ -288,7 +315,9 @@ def main(argv=None):
 
         try:
             if args.design:
-                run_design_flow(args.workspace, args)
+                code = report_explicit_design(args.workspace, args)
+                if code:
+                    parser.exit(code)
             elif args.feedback:
                 if args.review or args.operator_result:
                     run_operator_workflow(args.workspace, args, quiet=True)
@@ -321,19 +350,22 @@ def main(argv=None):
             product=args.product,
             release=args.release,
             create_workspace=True,
+            include_documentary_report=args.design,
         )
     except PreparationUsageError as exc:
         parser.error(str(exc))
     except (OSError, ValueError, TypeError, csv.Error) as exc:
+        if args.design:
+            code = publish_design_report(design_outcome(reason="preparation_failed"))
+            parser.exit(code)
         parser.exit(1, f"ERRORE: {exc}\n")
 
-    print(json.dumps(asdict(result), default=str, indent=2, ensure_ascii=False), flush=True)
-
     if args.design:
-        try:
-            run_design_flow(result.workspace, args)
-        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-            parser.exit(1, f"ERRORE workflow: {exc}\n")
+        code = report_explicit_design(result.workspace, args, preparation=result)
+        if code:
+            parser.exit(code)
+    else:
+        print(json.dumps(asdict(result), default=str, indent=2, ensure_ascii=False), flush=True)
 
 
 if __name__ == "__main__":

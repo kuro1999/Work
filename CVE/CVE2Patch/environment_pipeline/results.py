@@ -19,7 +19,7 @@ def documentary_input_id(case_id, source_hash):
 
 
 def log_documentary_report(report):
-    """Write one operator-only report; never write inside a model workspace."""
+    """Write one operator-only offline assessment report outside the workspace."""
     logged = dict(report)
     logged["evaluation_id"] = uuid.uuid4().hex
     filename = logged["evaluation_id"] + ".json"
@@ -65,6 +65,64 @@ def documentary_outcome(findings, *, input_error=False):
             "runtime_validation": "not_executed",
         },
         "execution_authorized": False,
+    }
+
+
+def design_outcome(observation=None, *, reason=None):
+    """Summarize an existing offline review, without granting authorization."""
+    structural = "not_verified"
+    design = "not_confirmed"
+    evidence = {}
+    if reason == "request_not_created":
+        status, code = "design_incomplete", 2
+        structural = "not_executed"
+        design = "request_not_created"
+    elif reason == "preparation_failed":
+        status, code = "design_error", 1
+        structural = "not_executed"
+        design = "not_executed"
+    elif reason is not None:
+        status, code = "design_error", 1
+    else:
+        # The operator workflow returns these hashes after checking the binding.
+        keys = ("request_sha256", "candidate_sha256")
+        valid = (
+            isinstance(observation, dict)
+            and all(isinstance(observation.get(key), str) and len(observation[key]) == 64
+                    and all(c in "0123456789abcdef" for c in observation[key]) for key in keys)
+            and observation.get("execution_by_workflow") == "not_executed"
+            and observation.get("approval") == "requires_independent_operator_review"
+        )
+        if not valid:
+            status, code, reason = "design_error", 1, "invalid_review_observation"
+        else:
+            evidence = {key: observation[key] for key in keys}
+            design = "request_present"
+            observed = observation.get("structural_review")
+            if observed == "no_findings_in_checked_subset":
+                structural = observed
+                status, code, reason = "offline_review_passed", 0, "no_findings_in_checked_subset"
+            elif observed == "findings":
+                structural = observed
+                status, code, reason = "structural_review_failed", 2, "structural_findings_reported"
+            else:
+                structural = "not_executed" if observed == "not_executed" else "unknown"
+                status, code, reason = "review_required", 2, "review_outcome_not_confirmed"
+    return {
+        "status": status,
+        "exit_code": code,
+        "evaluation": {
+            "scope": "supervised_offline_design",
+            "stage": "preparation" if reason == "preparation_failed" else "design_review",
+            "reason_codes": [reason],
+            "agent_design": design,
+            "structural_review": structural,
+            "runtime_validation": "not_executed",
+            "evidence": evidence,
+        },
+        "deployment": "not_executed",
+        "execution_authorized": False,
+        "limitations": "Offline observation only; independent operator approval remains required.",
     }
 
 
