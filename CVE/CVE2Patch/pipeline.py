@@ -14,6 +14,7 @@ from environment_pipeline.demo_policy import BUDGETS, parse_image
 from environment_pipeline.prepare_environment_input import (
     prepare_environment,
     documentary_input_report,
+    documentary_error_report,
     PreparationUsageError,
 )
 
@@ -253,13 +254,14 @@ def main(argv=None):
     # actions retain their original semantics and permission checks.
     if args.cve and all(v in (False, None, []) for k, v in vars(args).items()
                         if k not in {"cve", "csv"}):
+        source = args.csv or DEFAULT_CSV
         try:
-            result = documentary_input_report(args.csv or DEFAULT_CSV, args.cve)
+            result = documentary_input_report(source, args.cve)
         except (OSError, ValueError, UnicodeError, csv.Error) as exc:
-            parser.exit(1, f"ERRORE audit input: {exc}\n")
+            result = documentary_error_report(source, args.cve, exc)
         print(json.dumps(result, indent=2, ensure_ascii=False))
-        if result["status"] != "input_checked":
-            parser.exit(2)
+        if result["exit_code"]:
+            parser.exit(result["exit_code"])
         return
 
     if (args.design or args.feedback) and os.geteuid() == 0:

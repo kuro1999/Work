@@ -217,8 +217,16 @@ ambigui, non invoca OpenCode o Docker e non modifica il dataset.
 `input_checked` (exit 0) indica che i controlli formali sono superati; non prova
 correttezza, sicurezza o fattibilità operativa. `review_required` (exit 2)
 indica una lacuna o un'ambiguità da esaminare dall'operatore. Un errore di lettura
-o di formato CSV non gestibile termina con exit 1. L'audit non è una valutazione
-finale dell'agente e non autorizza un deployment.
+o di formato CSV non gestibile restituisce JSON con `input_error` (exit 1).
+Lo schema del report v2 include `exit_code`, `evaluation.scope`, la fase
+`input_audit`, i codici di motivazione e le fasi non eseguite. L'audit non è
+una valutazione finale dell'agente, non valida gli artefatti di progettazione
+e non autorizza un deployment. Il report è destinato soltanto all'operatore.
+
+Audit e preparazione esplicita condividono la lettura del CSV: lo SHA-256
+identifica gli stessi byte usati per la selezione. La scheda autorizzata del
+Designer non cambia e non riceve i dettagli del report documentale. Nessuna
+scrittura aggiuntiva: il report JSON è su stdout, salvabile dall'operatore.
 
 ## Environment Pipeline · Interfaccia documentale
 

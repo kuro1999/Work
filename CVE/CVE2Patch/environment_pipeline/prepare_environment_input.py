@@ -20,6 +20,7 @@ if __name__ == "__main__" and not __package__:
     __package__ = script_package()
 
 from .artifacts import digest
+from .results import documentary_outcome
 
 
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
@@ -147,16 +148,43 @@ def init_workspace(home, brief, plugin_bytes, *, requirements=False):
     return root
 
 
-def select_case(path, case_id):
-    with path.open(encoding="utf-8-sig", newline="") as stream:
-        reader = csv.DictReader(stream)
-        required = {"cve_id", "vulnerable_cpe", "platform_basis"}
-        if not required.issubset(reader.fieldnames or []):
-            raise ValueError("CSV privo delle colonne previste dal notebook.")
-        matches = [r for r in reader if (r.get("cve_id") or "").upper() == case_id]
-    if len(matches) != 1:
-        raise ValueError(f"Serve una riga univoca per il caso richiesto; trovate: {len(matches)}.")
-    return matches[0]
+@dataclass(frozen=True)
+class _CaseSnapshot:
+    sha256: str
+    duplicate_header: bool
+    missing_columns: tuple
+    matches: list
+
+
+def _read_case_snapshot(path, case_id, required):
+    """Use the same immutable CSV bytes for selection and provenance."""
+    raw = path.read_bytes()
+    reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+    headers = reader.fieldnames or []
+    duplicate = len(set(headers)) != len(headers)
+    missing = tuple(name for name in required if name not in headers)
+    matches = [] if duplicate or missing else [
+        row for row in reader if (row.get("cve_id") or "").upper() == case_id
+    ]
+    return _CaseSnapshot(digest(raw), duplicate, missing, matches)
+
+
+def _malformed_row(row):
+    return None in row or any(value is None for value in row.values())
+
+
+def select_case(path, case_id, *, include_hash=False):
+    snapshot = _read_case_snapshot(path, case_id, ("cve_id", "vulnerable_cpe", "platform_basis"))
+    if snapshot.duplicate_header:
+        raise ValueError("CSV con intestazioni duplicate.")
+    if snapshot.missing_columns:
+        raise ValueError("CSV privo delle colonne previste dal notebook.")
+    if len(snapshot.matches) != 1:
+        raise ValueError(f"Serve una riga univoca per il caso richiesto; trovate: {len(snapshot.matches)}.")
+    row = snapshot.matches[0]
+    if _malformed_row(row):
+        raise ValueError("Riga CSV non valida.")
+    return (row, snapshot.sha256) if include_hash else row
 
 
 def products(row):
@@ -204,6 +232,42 @@ def _web_reference(value):
         return False
 
 
+def _base_documentary_report(csv_path, case_id, source_hash=None):
+    return {
+        "schema_version": 2,
+        "cve_id": case_id,
+        "source": {"filename": csv_path.name, "sha256": source_hash},
+        "matched_rows": None,
+        "fields": {name: {"state": "not_assessed"} for name in DOCUMENTARY_COLUMNS},
+        "findings": [],
+        "limitations": ("Controllo formale documentale; nessuna verifica semantica, "
+                        "di rete, di progettazione o runtime."),
+        "deployment": "not_executed",
+    }
+
+
+def documentary_error_report(csv_path, case_id, error):
+    """Emit bounded error evidence without raw exception text or dataset contents."""
+    case_id = case_id.upper()
+    valid_case = bool(CASE.fullmatch(case_id))
+    if not valid_case:
+        code = "invalid_case_identifier"
+    elif isinstance(error, FileNotFoundError):
+        code = "csv_not_found"
+    elif isinstance(error, OSError):
+        code = "csv_unreadable"
+    elif isinstance(error, UnicodeError):
+        code = "csv_decode_error"
+    elif isinstance(error, csv.Error):
+        code = "csv_format_error"
+    else:
+        code = "input_validation_error"
+    report = _base_documentary_report(csv_path, case_id if valid_case else None)
+    report["findings"].append({"code": code, "field": "cve_id" if not valid_case else None})
+    report.update(documentary_outcome(report["findings"], input_error=True))
+    return report
+
+
 def documentary_input_report(csv_path: Path, case_id: str) -> dict:
     """Operator-only, offline audit of five fields; never an agent input.
 
@@ -213,41 +277,32 @@ def documentary_input_report(csv_path: Path, case_id: str) -> dict:
     case_id = case_id.upper()
     if not CASE.fullmatch(case_id):
         raise ValueError("Identificativo del caso non valido.")
-    raw = csv_path.read_bytes()
-    report = {
-        "schema_version": 1,
-        "cve_id": case_id,
-        "source": {"filename": csv_path.name, "sha256": digest(raw)},
-        "status": "review_required",
-        "fields": {name: {"state": "not_assessed"} for name in DOCUMENTARY_COLUMNS},
-        "findings": [],
-        "limitations": "Controllo documentale; nessuna verifica semantica o di rete.",
-        "deployment": "not_executed",
-    }
+    snapshot = _read_case_snapshot(csv_path, case_id, DOCUMENTARY_COLUMNS)
+    report = _base_documentary_report(csv_path, case_id, snapshot.sha256)
 
     def issue(code, field):
         report["findings"].append({"code": code, "field": field})
 
-    reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
-    headers = reader.fieldnames or []
-    if len(set(headers)) != len(headers):
-        issue("duplicate_csv_header", None)
+    def finish():
+        report.update(documentary_outcome(report["findings"]))
         return report
-    absent = [name for name in DOCUMENTARY_COLUMNS if name not in headers]
-    if absent:
-        for name in absent:
+
+    if snapshot.duplicate_header:
+        issue("duplicate_csv_header", None)
+        return finish()
+    if snapshot.missing_columns:
+        for name in snapshot.missing_columns:
             report["fields"][name] = {"state": "missing_column"}
             issue("missing_column", name)
-        return report
-    matches = [row for row in reader if (row.get("cve_id") or "").upper() == case_id]
-    report["matched_rows"] = len(matches)
-    if len(matches) != 1:
-        issue("case_not_found" if not matches else "duplicate_case", "cve_id")
-        return report
-    row = matches[0]
-    if None in row or any(value is None for value in row.values()):
+        return finish()
+    report["matched_rows"] = len(snapshot.matches)
+    if len(snapshot.matches) != 1:
+        issue("case_not_found" if not snapshot.matches else "duplicate_case", "cve_id")
+        return finish()
+    row = snapshot.matches[0]
+    if _malformed_row(row):
         issue("malformed_row", None)
-        return report
+        return finish()
 
     fields = report["fields"]
     fields["cve_id"] = {"state": "present"}
@@ -286,9 +341,7 @@ def documentary_input_report(csv_path: Path, case_id: str) -> dict:
     elif state != "present":
         issue(state + "_reference_list", "references")
 
-    if not report["findings"]:
-        report["status"] = "input_checked"
-    return report
+    return finish()
 
 
 class PreparationUsageError(ValueError):
@@ -399,7 +452,7 @@ def prepare_environment(
             "Release non valida: indicare un identificativo semplice."
         )
 
-    row = select_case(csv_path, case_id)
+    row, source_hash = select_case(csv_path, case_id, include_hash=True)
     candidates = products(row)
 
     if product:
@@ -444,8 +497,6 @@ def prepare_environment(
         "Non eseguire exploit. Non dichiarare una validazione senza evidenze indipendenti.",
         "",
     ])
-
-    source_hash = digest(csv_path.read_bytes())
 
     if create_workspace:
         plugin_bytes = read_operator_plugin(
