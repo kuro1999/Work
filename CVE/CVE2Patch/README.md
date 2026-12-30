@@ -200,64 +200,37 @@ I branch remoti possono cambiare.
 - https://falco.org/docs/concepts/event-sources/kernel/tuning/
 - https://falco.org/docs/supported-doc-versions/
 
-## Environment Pipeline · Controllo documentale dell’input
+## Environment Pipeline · Lettura documentale
 
-Da `CVE/CVE2Patch`, `python3 pipeline.py --cve CVE-XXXX-XXXXX` (sostituire
-l'identificativo) effettua un controllo offline del `output/initial_pool.csv`.
-È possibile specificare un CSV alternativo con `--csv`. Il nuovo comportamento
-sostituisce la sola preparazione implicita della workspace quando non si indica
-alcuna azione; la progettazione documentale richiede ancora un’azione esplicita.
+Da `CVE/CVE2Patch`, come utente Linux ordinario:
 
-Il controllo per l'operatore valuta `cve_id`, `description`, `vulnerable_cpe`,
-`platform_basis` e `references`. Produce JSON su stdout con SHA-256 del CSV,
-stato dei campi, conteggi e codici dei rilievi. Non esporta i dettagli tecnici o
-le URL nella workspace del modello, non consulta i link, non sceglie prodotti
-ambigui, non invoca OpenCode o Docker e non modifica il dataset.
+```bash
+python3 pipeline.py --cve CVE-XXXX-XXXXX
+```
 
-`input_checked` (exit 0) indica che i controlli formali sono superati; non prova
-correttezza, sicurezza o fattibilità operativa. `review_required` (exit 2)
-indica una lacuna o un'ambiguità da esaminare dall'operatore. Un errore di lettura
-o di formato CSV non gestibile restituisce JSON con `input_error` (exit 1).
-Lo schema del report v3 include `exit_code`, `evaluation.scope`, la fase
-`input_audit`, i codici di motivazione e le fasi non eseguite. L'audit non è
-una valutazione finale dell'agente, non valida gli artefatti di progettazione
-e non autorizza un deployment. Il report è destinato soltanto all'operatore.
+La pipeline legge `output/initial_pool.csv` (oppure `--csv /percorso/file.csv`)
+e prepara una scheda con sei campi: identificativo, descrizione, CPE applicativi
+ridotti a vendor:product, piattaforma, environment_source ed environment_refs.
+Non sceglie un prodotto: tutti i candidati distinti vengono mantenuti.
+Anche una lista vuota non impedisce la restituzione documentale.
+I link sono dati testuali, non vengono aperti.
 
-Audit e preparazione esplicita condividono la lettura del CSV: lo SHA-256
-identifica gli stessi byte usati per la selezione. `input_id` correla la CVE e
-lo snapshot del CSV; non è un'autorizzazione e vale `null` se la provenienza
-non è determinabile. Il risultato della preparazione esplicita riporta inoltre
-`sheet_sha256`, lo SHA-256 della scheda prodotta. Questi metadati restano nel
-risultato operatore: la scheda del Designer, i prompt e i controlli non cambiano.
+Una nuova workspace privata in home contiene:
 
-Ogni invocazione dell'audit da CLI salva lo stesso JSON di stdout in un unico
-file `~/.cve2patch-documentary-reports/<evaluation_id>.json`, anche per gli
-esiti negativi. Il suo `evaluation_id` è univoco per invocazione; ripetere una
-valutazione non sovrascrive i report precedenti. Sono pubblicati soltanto file
-completi. `logging.file` indica il nome
-salvato; la directory (0700) e i file (0600) sono privati, fuori dal repository
-e dalla workspace del Designer. Se la scrittura non riesce, il report stdout
-mantiene l'esito documentale, con `logging.status=not_saved` e codice di uscita
-1. Il percorso solo CVE non crea una workspace e non avvia il Designer.
+- `CVE/CVE2Patch/environment_input.txt`: scheda JSON.
+- `.opencode/agents/environment-designer.md`: definizione dell'agente.
+- `CVE/CVE2Patch/environment_pipeline/generated/readback.json`: risposta effettiva di OpenCode.
+- `report.json`: esito, percorsi, hash e risposta verificata.
 
-## Environment Pipeline · Interfaccia documentale
+OpenCode viene invocato una volta con un timeout di 180 secondi. Il prompt
+si trova in `environment_pipeline/documentary.py`, costante `PROMPT`.
+Il terminale mostra il report JSON con i dati restituiti dall'agente.
+`matched_input` (exit 0) indica uguaglianza con la scheda, non una verifica
+semantica o una prova indipendente della comprensione del modello.
+Errori e risposte mancanti o diverse producono exit 1.
 
-Gli ingressi della pipeline sono `--cve` e `--workspace`. La revisione e le
-decisioni dell’operatore restano separate dall’esecuzione. L'azione esplicita
-di progettazione riusa il Designer e il coordinatore di revisione esistenti
-senza estendere le autorizzazioni. Una volta conclusa, produce un solo report
-JSON operatore nello stesso archivio privato e su stdout, con `input_id`,
-`sheet_sha256` e `input_audit` quando è disponibile la preparazione dalla scheda.
-L'audit viene ricavato dallo stesso snapshot CSV, è una valutazione formale
-separata e non costituisce approvazione. Nessun dato del report è trasferito
-al Designer. Se si riprende una workspace preesistente, la provenienza non
-nota rimane `null`.
-Lo stato distingue richiesta assente (`design_incomplete`), errore
-(`design_error`), rilievi strutturali (`structural_review_failed`), revisione
-non confermata (`review_required`) e assenza di rilievi nel sottoinsieme
-controllato (`offline_review_passed`). Gli exit code sono rispettivamente
-2, 1, 2, 2 e 0. Nessun esito autorizza un deployment. L'ingresso solo CVE
-continua a svolgere esclusivamente l'audit documentale. La CLI non crea
-esperimenti dimostrativi e non avvia container. Le vecchie opzioni dedicate
-sono rifiutate. I moduli interni di validazione, persistenza, gestione delle
-evidenze e autorizzazione rimangono coperti dai test automatici.
+I dati possono essere trasmessi al provider del modello. L'accesso documentale
+è limitato dalla configurazione OpenCode; non è un sandbox indipendente.
+Niente ricerca esterna, scelta di immagini, Compose, Docker, approvazione
+o Falco. Le vecchie modalità environment sono state rimosse; lab e dataset
+restano invariati.

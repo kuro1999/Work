@@ -1,1 +1,1 @@
-"""Maintained demo design, review and operator workflows."""
+"""Lettura documentale della scheda CVE tramite OpenCode."""
